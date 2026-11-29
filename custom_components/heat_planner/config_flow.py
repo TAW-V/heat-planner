@@ -77,6 +77,11 @@ def validate(opts: dict) -> dict[str, str]:
         errors[P.MAX_TEMP] = "comfort_band"
     if float(d[P.HARD_MIN_TEMP]) > float(d[P.MIN_TEMP]):
         errors[P.HARD_MIN_TEMP] = "hard_min"
+    if P.night_active(d):
+        if float(d[P.NIGHT_MIN_TEMP]) > float(d[P.MIN_TEMP]):
+            errors[P.NIGHT_MIN_TEMP] = "night_min"
+        elif float(d[P.HARD_MIN_TEMP]) > float(d[P.NIGHT_MIN_TEMP]):
+            errors[P.HARD_MIN_TEMP] = "hard_min_night"
     if float(d[P.BAT_MIN_SOC]) > float(d[P.BAT_MAX_SOC]):
         errors[P.BAT_MAX_SOC] = "soc_range"
     if d.get(P.DHW_MODE) == "schedule" and not d.get(P.DHW_SCHEDULE_ENTITY):

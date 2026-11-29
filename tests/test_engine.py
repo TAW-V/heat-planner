@@ -143,6 +143,31 @@ def test_comfort_penalties_configurable():
     assert firm["heat_kwh"] >= base["heat_kwh"] - 1e-6   # a firmer margin never plans less heat
 
 
+def test_night_floor():
+    tz = ZoneInfo(TZ)
+    p = P.normalise({})
+    assert not P.night_active(p) and P.night_hours(p) == set()       # off by default
+    assert P.night_hours(P.normalise({P.NIGHT_START_HOUR: 23, P.NIGHT_END_HOUR: 6})) == {23, 0, 1, 2, 3, 4, 5}
+    assert P.night_hours(P.normalise({P.NIGHT_START_HOUR: 1, P.NIGHT_END_HOUR: 5})) == {1, 2, 3, 4}
+    # night minimum never above the minimum; hard minimum never above the night minimum while it is active
+    q = P.normalise({P.MIN_TEMP: 19.0, P.NIGHT_MIN_TEMP: 20.0, P.HARD_MIN_TEMP: 18.8, P.NIGHT_START_HOUR: 23, P.NIGHT_END_HOUR: 6})
+    assert q[P.NIGHT_MIN_TEMP] == 19.0
+    q = P.normalise({P.MIN_TEMP: 19.6, P.NIGHT_MIN_TEMP: 18.0, P.HARD_MIN_TEMP: 18.5, P.NIGHT_START_HOUR: 23, P.NIGHT_END_HOUR: 6})
+    assert q[P.HARD_MIN_TEMP] == 18.0
+    raw = synthetic_raw()
+    base = planner.run(raw, dict(OPTIONS, **{P.MIN_TEMP: 19.6}))
+    assert set(base["floor"]) == {19.6}
+    o = dict(OPTIONS, **{P.MIN_TEMP: 19.6, P.NIGHT_MIN_TEMP: 18.0, P.NIGHT_START_HOUR: 23, P.NIGHT_END_HOUR: 6})
+    r = planner.run(synthetic_raw(), o)
+    t0 = dt.datetime.fromisoformat(r["t0"]).timestamp()
+    for k, v in enumerate(r["floor"] + r["floor_tail"]):
+        h = dt.datetime.fromtimestamp(t0 + (k + 1) * 900, tz).hour   # floor k applies to the room temperature at the end of slot k
+        assert v == (18.0 if h in (23, 0, 1, 2, 3, 4, 5) else 19.6), (k, h, v)
+    assert r["settings"][P.NIGHT_MIN_TEMP] == 18.0 and r["settings"][P.NIGHT_START_HOUR] == 23
+    assert r["heat_kwh"] <= base["heat_kwh"] + 1e-6     # a lower night floor never needs more heat
+    assert r["tr_min"] >= 18.0 - 0.3
+
+
 def test_running_block_is_kept():
     raw = synthetic_raw()
     now = raw["now"]

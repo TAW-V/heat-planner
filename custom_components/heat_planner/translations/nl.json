@@ -95,6 +95,8 @@
       "invalid_bias": "Vul 1 of 24 getallen in, gescheiden door komma's.",
       "comfort_band": "Het maximum moet minstens 0,5 °C boven het minimum liggen.",
       "hard_min": "De harde ondergrens kan niet boven het minimum liggen.",
+      "night_min": "Het nachtminimum kan niet boven het minimum liggen.",
+      "hard_min_night": "De harde ondergrens kan niet boven het nachtminimum liggen.",
       "soc_range": "De maximale lading moet minstens de minimale lading zijn.",
       "schedule_entity_required": "Kies de schema-entiteit voor deze modus.",
       "soc_entity_required": "Kies de sensor met de lading van de batterij."
@@ -203,6 +205,9 @@
           "min_temp": "Minimum kamertemperatuur",
           "max_temp": "Maximum kamertemperatuur",
           "hard_min_temp": "Harde ondergrens",
+          "night_min_temp": "Nachtminimum",
+          "night_start_hour": "Nacht begint om",
+          "night_end_hour": "Nacht eindigt om",
           "safety_margin": "Veiligheidsmarge",
           "margin_penalty": "Strafkost marge",
           "comfort_penalty": "Strafkost comfortgrens",
@@ -216,6 +221,9 @@
           "min_temp": "Het plan houdt de kamer hierboven. Hoger = eerder en langer stoken.",
           "max_temp": "Bovengrens; een bredere band slaat meer warmte op in goedkope uren.",
           "hard_min_temp": "Wordt nooit onder gepland (zeer hoge strafkost).",
+          "night_min_temp": "Minimum kamertemperatuur in de nachturen in plaats van het minimum (niet boven het minimum, niet onder de harde ondergrens).",
+          "night_start_hour": "Lokaal uur (0-23) waarop het nachtminimum begint, bijv. 23. Gelijk aan het einduur = geen nachtminimum.",
+          "night_end_hour": "Lokaal uur (0-23) vanaf wanneer weer het gewone minimum geldt, bijv. 6.",
           "safety_margin": "Extra boven het minimum ver vooruit (hele waarde vanaf 24 u, 60 % bij 12 u, 40 % bij 6 u).",
           "margin_penalty": "Kosten per K per kwartier dat de kamer naar verwachting onder minimum + veiligheidsmarge zit (4x aan het eind van de horizon). Hoger: eerder en veiliger stoken; lager: meer besparen. Standaard 2.",
           "comfort_penalty": "Kosten per K per kwartier onder de minimum- of boven de maximumtemperatuur (10x onder het harde minimum). Standaard 20.",
@@ -407,6 +415,8 @@
       "invalid_bias": "Vul 1 of 24 getallen in, gescheiden door komma's.",
       "comfort_band": "Het maximum moet minstens 0,5 °C boven het minimum liggen.",
       "hard_min": "De harde ondergrens kan niet boven het minimum liggen.",
+      "night_min": "Het nachtminimum kan niet boven het minimum liggen.",
+      "hard_min_night": "De harde ondergrens kan niet boven het nachtminimum liggen.",
       "soc_range": "De maximale lading moet minstens de minimale lading zijn.",
       "schedule_entity_required": "Kies de schema-entiteit voor deze modus.",
       "soc_entity_required": "Kies de sensor met de lading van de batterij."
@@ -460,6 +470,9 @@
       },
       "hard_min_temp": {
         "name": "Harde ondergrens"
+      },
+      "night_min_temp": {
+        "name": "Nachtminimum"
       },
       "safety_margin": {
         "name": "Veiligheidsmarge"

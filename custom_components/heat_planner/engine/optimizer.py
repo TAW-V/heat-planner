@@ -57,7 +57,8 @@ def plan(p: dict, model: Model, inp: dict, x0, r0: int = 0, soc0: float = 0.0, b
          force=None) -> dict:
     """inp: equal-length arrays per 15-min slot starting at the time of x0:
          To, PV, E (kW), price, feed (currency/kWh), peak (bool: no heating), dhw (bool: heat pump busy with hot water),
-         dhw_kw (electric kW of hot water), hours (hours ahead, for the margin)
+         dhw_kw (electric kW of hot water), hours (hours ahead, for the margin),
+         night (optional bool: the room temperature at the end of the slot falls in the night hours -> night_min_temp)
        x0 = [Tr, Ts, d]; r0 = slots the current block already ran; soc0 = battery kWh; battery = battery_options(p) or None
        force = optional bool array: slots in which heating must run (the rest of a block that already started)"""
     floor0 = p[P.MIN_TEMP]
@@ -82,8 +83,13 @@ def plan(p: dict, model: Model, inp: dict, x0, r0: int = 0, soc0: float = 0.0, b
     peak = np.asarray(inp["peak"], bool)
     dhw = np.asarray(inp["dhw"], bool)
     dkw = np.asarray(inp["dhw_kw"], float)
-    base_floor = np.full(N, floor0)
+    night = np.zeros(N, bool) if inp.get("night") is None else np.asarray(inp["night"], bool)[:N]
+    if night.size < N:
+        night = np.concatenate([night, np.zeros(N - night.size, bool)])
+    base_floor = np.where(night, min(float(p.get(P.NIGHT_MIN_TEMP, floor0)), floor0), floor0)   # comfort floor per slot
     floor = base_floor + margin(np.asarray(inp["hours"], float) + DT, p[P.SAFETY_MARGIN])
+    # the terminal value always uses the day floor: heat stored at the end of the horizon has to carry into the day
+    floor_end = float(floor[-1] - base_floor[-1] + floor0) if N else floor0
     Qf = heat_output(p, To)
     Q = np.where(dhw, 0.0, Qf)
     Pel_run = np.where(dhw, 0.0, Q / cop(p, To, Qf))
@@ -126,8 +132,8 @@ def plan(p: dict, model: Model, inp: dict, x0, r0: int = 0, soc0: float = 0.0, b
     Cr, Cs = model.Cr, model.Cs
     tail = slice(max(0, N - 96), N)
     vh = TERMINAL_FRACTION * float(np.median(pr[tail] / cop(p, To[tail], Qf[tail])))
-    VN = (-vh * (Cr * (GT - floor[-1]) + Cs * (GS - floor[-1])))[None, None, :] \
-        + pen_soft * 4 * np.maximum(0, floor[-1] - GT)[None, None, :]
+    VN = (-vh * (Cr * (GT - floor_end) + Cs * (GS - floor_end)))[None, None, :] \
+        + pen_soft * 4 * np.maximum(0, floor_end - GT)[None, None, :]
     VN = np.broadcast_to(VN, (R, S, NT)).copy()
     vb = 0.0
     if bat:
@@ -294,7 +300,7 @@ def plan(p: dict, model: Model, inp: dict, x0, r0: int = 0, soc0: float = 0.0, b
             out["soc"][k + 1] = socg[si] if bat else 0
     out.update(floor=floor, base_floor=base_floor, vh=vh, vb=vb)
     ctx = dict(N=N, L=L, r0=int(min(r0, L)), fon=fon, peak=peak, Q=Q, Pel_run=Pel_run, ramp=ramp, E=E, PV=PV, dkw=dkw, pr=pr, f=f,
-               floor=floor, base=floor0, ceil=ceil, hard=hard, tr_lo=tr_lo, tr_hi=tr_hi, pen_soft=pen_soft, pen_hard=pen_hard,
+               floor=floor, floor_end=floor_end, base=base_floor, ceil=ceil, hard=hard, tr_lo=tr_lo, tr_hi=tr_hi, pen_soft=pen_soft, pen_hard=pen_hard,
                start_cost=float(p[P.START_COST]), vh=vh, Cr=Cr, Cs=Cs, To=To, bat=bat)
     try:
         refine(model, x0, ctx, out)
@@ -356,7 +362,8 @@ def _exact(model: Model, x0, ctx: dict):
         pen = (ps * np.maximum(0, fl - Tr) + ph * (np.maximum(0, base - Tr) + np.maximum(0, Tr - ceil) + 10 * np.maximum(0, hard - Tr)
                                                    + 5 * (np.maximum(0, Tr - ctx["tr_hi"]) + np.maximum(0, ctx["tr_lo"] - Tr))))
         TrN = Tr[-1]
-        term = -ctx["vh"] * (ctx["Cr"] * (TrN - fl[-1]) + ctx["Cs"] * (TsN - fl[-1])) + ps * 4 * max(0.0, fl[-1] - TrN)
+        fe = ctx["floor_end"]
+        term = -ctx["vh"] * (ctx["Cr"] * (TrN - fe) + ctx["Cs"] * (TsN - fe)) + ps * 4 * max(0.0, fe - TrN)
         J = float(c.sum() + pen.sum() + ctx["start_cost"] * st.sum() + term)
         return J, (dict(q=q, pel=pel, net=net, cost=c) if full else None)
 

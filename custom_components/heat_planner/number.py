@@ -17,6 +17,7 @@ from .const import DOMAIN, LIVE_NUMBERS, NUMBER_UI
 from .engine import params as P
 
 ICONS = {P.MIN_TEMP: "mdi:thermometer-low", P.MAX_TEMP: "mdi:thermometer-high", P.HARD_MIN_TEMP: "mdi:thermometer-alert",
+         P.NIGHT_MIN_TEMP: "mdi:weather-night",
          P.SAFETY_MARGIN: "mdi:shield-half-full"}
 
 
@@ -68,5 +69,5 @@ class OptionNumber(NumberEntity):
         if errors:
             raise ServiceValidationError(
                 f"{self._key}={value}: invalid ({', '.join(f'{k}: {v}' for k, v in errors.items())}); "
-                "keep max >= min + 0.5 and hard minimum <= min")
+                "keep max >= min + 0.5, night minimum <= min and hard minimum <= min and <= night minimum")
         self.hass.config_entries.async_update_entry(self._entry, options=opts)

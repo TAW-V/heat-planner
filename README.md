@@ -93,6 +93,12 @@ are correlated; fix the internal gains from your electricity data and fit the re
   above the maximum (10x below the hard minimum) and `margin_penalty` (default 2) inside the safety margin
   (4x at the end of the horizon). A higher margin penalty makes the planner heat earlier and safer, a lower one
   lets it save more by dipping into the margin.
+- Night minimum (optional): from `night_start_hour` to `night_end_hour` (local time, e.g. 23 to 6; equal hours = off,
+  the default) the minimum is `night_min_temp` instead of `min_temp`. It applies to the predicted room temperature at
+  the end of each quarter, so with 23 to 6 the room may be at the night minimum from 23:00 and has to be back at the
+  normal minimum at 06:00. The night minimum is never above the minimum, and the hard minimum never above the night
+  minimum. The terminal value at the end of the horizon always uses the normal minimum. The plan attributes `floor` /
+  `floor_tail` show the minimum per quarter (without the safety margin).
 - Safety margin: the minimum is raised far ahead (full margin from 24 h, 60 % at 12 h, 40 % at 6 h) because
   forecasts and the model get less certain.
 - Peak periods: no heating block may start or run inside a peak period (a running block must have reached the
@@ -272,7 +278,7 @@ Units are taken from the entities (`W`/`kW`, `Wh`/`kWh`, `ct/kWh`/`EUR/kWh`, `°
 
 `sensor.<name>_plan`: state = heating blocks within the known prices as `ISO-start/hours;...` (or `none`).
 Attributes include `blocks`, `blocks_tail` (provisional, beyond the known prices), `next_block_start`,
-`tr` / `ts` / `tr_tail` / `ts_tail` (predicted room / mass temperature per quarter), `heat_kw` / `dhw_heat_kw` / `solar_gain_kw` (+ `_tail`: planned space heat, planned hot-water heat and expected solar heat, thermal kW per quarter), `tr_min`, `tr_max`, `tr_next_block`,
+`tr` / `ts` / `tr_tail` / `ts_tail` (predicted room / mass temperature per quarter), `floor` / `floor_tail` (comfort minimum per quarter, for the room temperature at the end of the quarter, i.e. `tr[k + 1]`; the night minimum in the night hours), `heat_kw` / `dhw_heat_kw` / `solar_gain_kw` (+ `_tail`: planned space heat, planned hot-water heat and expected solar heat, thermal kW per quarter), `tr_min`, `tr_max`, `tr_next_block`,
 `tr_min_until_next_block`, `heat_kwh`, `elec_kwh`, `cost`, `energy` (house, heat pump, hot water, solar, import,
 export, average prices), `cost_breakdown` (house, heat pump, solar, battery, wear, total), `blocks_without_battery`, `battery_benefit` (expected saving of the plan with battery vs. the same plan without battery: cost difference incl. wear, corrected for the change in stored energy and stored heat; `known_prices`, `horizon`, `per_day`),
 `net_metering`, `net_metering_fee`, `price_forecast` (entity, slots used, learned fixed part), `running_block`
@@ -323,7 +329,7 @@ fails; the error is shown in the `error` attribute.
 
 Service `heat_planner.replan` computes a new plan right away.
 
-Number entities `number.<name>_min_temp`, `_max_temp`, `_hard_min_temp` and `_safety_margin` (configuration) show and
+Number entities `number.<name>_min_temp`, `_max_temp`, `_hard_min_temp`, `_night_min_temp` and `_safety_margin` (configuration) show and
 change the same comfort options as the options dialog, so they can be put on a dashboard. Changing them re-runs the
 planner without reloading the integration; values that break the rules of the options dialog are rejected.
 

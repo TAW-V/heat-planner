@@ -10,6 +10,9 @@ from __future__ import annotations
 MIN_TEMP = "min_temp"                  # degC, comfort floor for the room temperature
 MAX_TEMP = "max_temp"                  # degC, comfort ceiling
 HARD_MIN_TEMP = "hard_min_temp"        # degC, strongly penalised below this
+NIGHT_MIN_TEMP = "night_min_temp"      # degC, comfort floor during the night hours (instead of min_temp)
+NIGHT_START_HOUR = "night_start_hour"  # local hour the night floor starts (start == end: no night floor)
+NIGHT_END_HOUR = "night_end_hour"      # local hour the night floor ends (back to min_temp from this hour)
 MIN_BLOCK_HOURS = "min_block_hours"    # h, shortest heating block
 START_COST = "start_cost"              # currency per compressor start (block)
 SAFETY_MARGIN = "safety_margin"        # K added to the floor 24 h ahead (0.4x at 6 h, 0.6x at 12 h)
@@ -172,6 +175,9 @@ NUMBERS: dict[str, tuple[float, float, float]] = {
     MIN_TEMP: (18.5, 10.0, 25.0),
     MAX_TEMP: (22.0, 12.0, 28.0),
     HARD_MIN_TEMP: (18.0, 8.0, 25.0),
+    NIGHT_MIN_TEMP: (18.5, 8.0, 25.0),
+    NIGHT_START_HOUR: (0, 0, 23),
+    NIGHT_END_HOUR: (0, 0, 23),
     MIN_BLOCK_HOURS: (2.5, 0.25, 8.0),
     START_COST: (0.10, 0.0, 5.0),
     SAFETY_MARGIN: (0.5, 0.0, 3.0),
@@ -290,6 +296,19 @@ def parse_bias(text) -> list[float]:
     return vals
 
 
+def night_active(p: dict) -> bool:
+    """a night floor is configured (start hour != end hour)"""
+    return int(round(float(p.get(NIGHT_START_HOUR) or 0))) != int(round(float(p.get(NIGHT_END_HOUR) or 0)))
+
+
+def night_hours(p: dict) -> set[int]:
+    """local hours (0..23) of the night floor; the window may wrap midnight (e.g. 23 -> 6 = 23, 0, .., 5)"""
+    if not night_active(p):
+        return set()
+    a, b = int(round(float(p[NIGHT_START_HOUR]))) % 24, int(round(float(p[NIGHT_END_HOUR]))) % 24
+    return {h % 24 for h in range(a, a + (b - a) % 24)}
+
+
 def normalise(opts: dict) -> dict:
     """defaults + options; numbers clipped to their range; consistent comfort band"""
     p = defaults()
@@ -311,7 +330,10 @@ def normalise(opts: dict) -> dict:
     p[LEGIONELLA_EARLIEST] = min(p[LEGIONELLA_EARLIEST], p[LEGIONELLA_INTERVAL])
     if p[PRICE_SOURCE] not in PRICE_SOURCES:
         p[PRICE_SOURCE] = "tibber"
-    p[HARD_MIN_TEMP] = min(p[HARD_MIN_TEMP], p[MIN_TEMP])
+    p[NIGHT_START_HOUR] = int(round(p[NIGHT_START_HOUR]))
+    p[NIGHT_END_HOUR] = int(round(p[NIGHT_END_HOUR]))
+    p[NIGHT_MIN_TEMP] = min(p[NIGHT_MIN_TEMP], p[MIN_TEMP])
+    p[HARD_MIN_TEMP] = min(p[HARD_MIN_TEMP], p[MIN_TEMP], p[NIGHT_MIN_TEMP] if night_active(p) else p[MIN_TEMP])
     if p[MAX_TEMP] < p[MIN_TEMP] + 0.5:
         p[MAX_TEMP] = p[MIN_TEMP] + 0.5
     if p[BAT_MAX_SOC] < p[BAT_MIN_SOC]:

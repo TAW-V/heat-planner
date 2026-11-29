@@ -33,7 +33,7 @@ STATE_TS_TR = (-3.0, 8.0)        # K, building mass minus room air
 STATE_MAX_ROOM_DEV = 0.5         # K, |estimated - measured room temperature|
 STATE_RESET_HOURS = 12           # h of history for the second attempt
 # options echoed in the plan sensor (so dashboards can show the active settings)
-SETTINGS_SHOWN = (P.MIN_TEMP, P.MAX_TEMP, P.HARD_MIN_TEMP, P.SAFETY_MARGIN, P.MARGIN_PENALTY, P.COMFORT_PENALTY,
+SETTINGS_SHOWN = (P.MIN_TEMP, P.MAX_TEMP, P.HARD_MIN_TEMP, P.NIGHT_MIN_TEMP, P.NIGHT_START_HOUR, P.NIGHT_END_HOUR, P.SAFETY_MARGIN, P.MARGIN_PENALTY, P.COMFORT_PENALTY,
                   P.MIN_BLOCK_HOURS, P.START_COST, P.TAIL_HOURS, P.AVOID_PEAKS, P.PLAN_BATTERY, P.DHW_MODE, P.HEAT_LOSS, P.MASS_CAPACITY)
 
 
@@ -304,6 +304,14 @@ def price_settings(raw: dict, p: dict) -> dict:
     return dict(net_metering=bool(net_metering), K=K, vat=vat, fee=fee)
 
 
+def night_slots(p: dict, t, tz: ZoneInfo) -> np.ndarray:
+    """per slot: the room temperature at the end of the slot falls in the night hours (night_min_temp applies)"""
+    hrs = P.night_hours(p)
+    if not hrs:
+        return np.zeros(len(t), bool)
+    return np.array([dt.datetime.fromtimestamp(x + STEP, tz).hour in hrs for x in t], bool)
+
+
 def build_inputs(raw: dict, p: dict, tz: ZoneInfo, t0: int, prof: dict | None = None):
     """15-min input arrays from t0 to (last known price + tail)"""
     st = raw["states"]
@@ -360,6 +368,7 @@ def build_inputs(raw: dict, p: dict, tz: ZoneInfo, t0: int, prof: dict | None = 
             pk = I.top_share_peaks(t, price, tz, p[P.PEAK_SHARE])
     feed = I.feed_prices(price, ps["net_metering"], ps["K"], ps["vat"], ps["fee"], p[P.EXPORT_FEE])
     return dict(t=t, hours=(t - t0) / 3600, To=To, PV=PV, E=E, price=price, feed=feed, peak=pk, known=known,
+                night=night_slots(p, t, tz),
                 dhw=np.zeros(N, bool), dhw_kw=np.zeros(N), price_forecast=fc_info), ps, tk_end
 
 
@@ -678,6 +687,8 @@ def run(raw: dict, options: dict, lang: str = "en", previous: dict | None = None
     imp = np.maximum(n4, 0) * DT
     exp_ = np.maximum(-n4, 0) * DT
     # per-slot loads on the plan grid (t0, 15 min, nk slots like battery code/soc), kW
+    res["floor"] = [round(float(v), 2) for v in o["base_floor"][:nk]]       # comfort floor of tr[k + 1] (night or day)
+    res["floor_tail"] = [round(float(v), 2) for v in o["base_floor"][nk:]]
     res["house_kw"] = [round(float(v), 2) for v in inp["E"][:nk]]
     res["hp_kw"] = [round(float(v), 2) for v in (Pel_ + inp["dhw_kw"][:nk])]
     res["dhw_kw"] = [round(float(v), 2) for v in inp["dhw_kw"][:nk]]

@@ -95,6 +95,8 @@
       "invalid_bias": "Enter 1 or 24 numbers separated by commas.",
       "comfort_band": "The maximum must be at least 0.5 °C above the minimum.",
       "hard_min": "The hard minimum cannot be above the minimum.",
+      "night_min": "The night minimum cannot be above the minimum.",
+      "hard_min_night": "The hard minimum cannot be above the night minimum.",
       "soc_range": "Maximum charge must be at least the minimum charge.",
       "schedule_entity_required": "Select the schedule entity for this mode.",
       "soc_entity_required": "Select the battery state of charge sensor."
@@ -203,6 +205,9 @@
           "min_temp": "Minimum room temperature",
           "max_temp": "Maximum room temperature",
           "hard_min_temp": "Hard minimum",
+          "night_min_temp": "Night minimum",
+          "night_start_hour": "Night starts at",
+          "night_end_hour": "Night ends at",
           "safety_margin": "Safety margin",
           "margin_penalty": "Margin penalty",
           "comfort_penalty": "Comfort limit penalty",
@@ -216,6 +221,9 @@
           "min_temp": "The plan keeps the room above this. Higher = earlier and longer heating.",
           "max_temp": "Upper limit; a wider band stores more heat in cheap hours.",
           "hard_min_temp": "Never planned below this (very high penalty).",
+          "night_min_temp": "Minimum room temperature during the night hours instead of the minimum (not above the minimum, not below the hard minimum).",
+          "night_start_hour": "Local hour (0-23) the night minimum starts, e.g. 23. Same as the end hour = no night minimum.",
+          "night_end_hour": "Local hour (0-23) from which the normal minimum applies again, e.g. 6.",
           "safety_margin": "Added to the minimum far ahead (full value from 24 h, 60 % at 12 h, 40 % at 6 h).",
           "margin_penalty": "Cost per K per quarter hour that the room is predicted below minimum + safety margin (4x at the end of the horizon). Higher: heats earlier and safer; lower: saves more. Default 2.",
           "comfort_penalty": "Cost per K per quarter hour below the minimum or above the maximum temperature (10x below the hard minimum). Default 20.",
@@ -407,6 +415,8 @@
       "invalid_bias": "Enter 1 or 24 numbers separated by commas.",
       "comfort_band": "The maximum must be at least 0.5 °C above the minimum.",
       "hard_min": "The hard minimum cannot be above the minimum.",
+      "night_min": "The night minimum cannot be above the minimum.",
+      "hard_min_night": "The hard minimum cannot be above the night minimum.",
       "soc_range": "Maximum charge must be at least the minimum charge.",
       "schedule_entity_required": "Select the schedule entity for this mode.",
       "soc_entity_required": "Select the battery state of charge sensor."
@@ -460,6 +470,9 @@
       },
       "hard_min_temp": {
         "name": "Hard minimum"
+      },
+      "night_min_temp": {
+        "name": "Night minimum"
       },
       "safety_margin": {
         "name": "Safety margin"
