@@ -301,7 +301,9 @@ def plan(p: dict, model: Model, inp: dict, x0, r0: int = 0, soc0: float = 0.0, b
     out.update(floor=floor, base_floor=base_floor, vh=vh, vb=vb)
     ctx = dict(N=N, L=L, r0=int(min(r0, L)), fon=fon, peak=peak, Q=Q, Pel_run=Pel_run, ramp=ramp, E=E, PV=PV, dkw=dkw, pr=pr, f=f,
                floor=floor, floor_end=floor_end, base=base_floor, ceil=ceil, hard=hard, tr_lo=tr_lo, tr_hi=tr_hi, pen_soft=pen_soft, pen_hard=pen_hard,
-               start_cost=float(p[P.START_COST]), vh=vh, Cr=Cr, Cs=Cs, To=To, bat=bat)
+               start_cost=float(p[P.START_COST]), vh=vh, Cr=Cr, Cs=Cs, To=To, bat=bat,
+               Qf=Qf, Pel_full=Qf / cop(p, To, Qf))
+    out["_ctx"] = ctx      # for later exact evaluations of the final schedule (planner.dhw_to_heat_edges)
     try:
         refine(model, x0, ctx, out)
     except Exception as ex:  # noqa: BLE001 - the post-check must never break a plan

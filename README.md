@@ -78,6 +78,19 @@ Heat pump: full-load heat output `Qmax` at and below the knee temperature, dropp
 (never below the minimum). COP = `base + temp * To - load * Q`, clipped to `[min, max]`. The first 15 minutes of a
 block deliver a configurable share of the output (start-up).
 
+Optional supply-temperature model (*maximum supply temperature* entity, `supply_temp_entity`, e.g. the heat pump's
+maximum flow temperature setting as a `number`): with floor heating the full-load output is limited by the emitters,
+so it follows the supply temperature rather than the outdoor temperature:
+`Q = hp_supply_slope * (T_supply - T_room) + hp_supply_offset + hp_supply_outdoor * To` (kW, at least 0.5 kW;
+defaults 0.855 kW/K, -5.4 kW, -0.04 kW/K from the example house, i.e. about 3.2 kW at 30 °C, 7.4 kW at 35 °C and 9.1 kW
+at 37 °C with the room at 20 °C and 0 °C outdoor; fit them for your own heat pump and emitters). `T_room` is the estimated current room temperature, but at most the minimum + 0.5 K (and not below
+the hard minimum), one value for the whole horizon: heating blocks run when the room is near its minimum, so a room that
+is warm now does not lower the output of a block hours later, while a room that is cold now raises it. The COP formula uses this `Q`, so a lower supply temperature gives less heat per hour at a better COP.
+When the entity is not set, unavailable or outside 15..80 °C, the outdoor-temperature curve above is used. The plan
+shows `supply_temp` and `heat_pump` (`model` `supply_temp`/`outdoor_curve`, `supply_temp`, `supply_temp_entity`,
+`room_temp_ref`, full-load `heat_kw` and `cop` in the current quarter). The heat output history (`heat_output_entity`)
+and these parameters must use the same (real) heat: fit them on the same sensor.
+
 The defaults describe an example house (about 115 W/K heat loss + 20 W/K to the ground, 2 kWh/K air, 20 kWh/K mass,
 a 10 kW air-to-water heat pump). **Fit the parameters for your own house.** A simple approach: export a few weeks
 of hourly room temperature, outdoor temperature, heat output, PV and household electricity from the recorder and
@@ -246,6 +259,17 @@ waiting for a busy heat pump):
 
 Hot water is planned first; heating and battery are then optimised around it (sequential, which keeps the
 runtime low; space heating is flexible enough that the loss is small).
+
+Hot water at the edge of a heating run (`dhw_at_heat_edges`, default on): the optimiser often keeps a heating run going
+through a planned charge (the heat pump heats the tank in the middle of the run, so space heating stops and starts
+again). After the optimisation such a charge is moved to the start or the end of that run, whichever has the lower
+exact objective (same model and objective as the post-check; battery schedule kept), so space heating runs without an
+interruption. The heating run itself keeps its slots. A charge is only moved when the new place keeps the hot-water
+rules: not in the current quarter, the same calendar day, outside peak periods and other charges or legionella cycles,
+the minimum time between charges, a legionella charge inside its window, a start the heat pump would make (tank below
+setpoint - hysteresis for a start within 3 hours), after a pause, and no extra comfort deficit; otherwise it stays.
+Running charges are never moved. Moved charges have `moved_from` in `blocks`; `hot_water` lists them in
+`moved_to_heat_edges` (with `cost_change` of the objective).
 
 ## Inputs
 

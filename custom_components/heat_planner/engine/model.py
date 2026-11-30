@@ -114,8 +114,16 @@ class Model:
 
 # ------------------------------------------------------------------------------------------------ heat pump
 def heat_output(p: dict, To) -> np.ndarray:
-    """space-heating heat output at full load (kW) as a function of the outdoor temperature"""
+    """space-heating heat output at full load (kW).
+
+    With a supply temperature (p['_supply_temp'], set by the planner from supply_temp_entity, and the reference room
+    temperature p['_room_ref']): Q = slope x (T_supply - T_room) + offset + outdoor x To, at least SUPPLY_MIN_HEAT_KW.
+    Without one: the outdoor-temperature curve hp_max_heat_kw / hp_knee_temp / hp_heat_slope / hp_min_heat_kw."""
     To = np.asarray(To, float)
+    ts = p.get("_supply_temp")
+    if ts is not None:
+        q = p[P.HP_SUPPLY_SLOPE] * (float(ts) - float(p["_room_ref"])) + p[P.HP_SUPPLY_OFFSET] + p[P.HP_SUPPLY_OUTDOOR] * To
+        return np.maximum(q, P.SUPPLY_MIN_HEAT_KW)
     q = p[P.HP_MAX_HEAT] - p[P.HP_HEAT_SLOPE] * np.maximum(To - p[P.HP_KNEE_TEMP], 0)
     return np.clip(q, p[P.HP_MIN_HEAT], max(p[P.HP_MAX_HEAT], p[P.HP_MIN_HEAT]))
 

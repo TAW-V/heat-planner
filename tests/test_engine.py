@@ -168,6 +168,79 @@ def test_night_floor():
     assert r["tr_min"] >= 18.0 - 0.3
 
 
+def test_heat_output_follows_supply_temperature():
+    from heat_planner.engine.model import cop, heat_output
+    p = P.normalise({})
+    assert float(heat_output(p, [8.0])[0]) == 10.0 - 0.6 * 3      # outdoor curve (defaults)
+    # supply model: 0.855 x (35 - 20) - 5.4 - 0.04 x 8 = 7.105 kW; COP from the same (lower) heat output
+    p["_supply_temp"], p["_room_ref"] = 35.0, 20.0
+    q35 = float(heat_output(p, [8.0])[0])
+    assert abs(q35 - 7.105) < 1e-9
+    p["_supply_temp"] = 30.0
+    q30 = float(heat_output(p, [8.0])[0])
+    assert q30 < q35 and float(cop(p, [8.0], [q30])[0]) >= float(cop(p, [8.0], [q35])[0])
+    p["_supply_temp"] = 21.0
+    assert float(heat_output(p, [8.0])[0]) == P.SUPPLY_MIN_HEAT_KW
+    raw = synthetic_raw()
+    base = planner.run(raw, dict(OPTIONS))
+    assert base["heat_pump"]["model"] == "outdoor_curve" and base["supply_temp"] is None
+    assert P.NUMBERS[P.HP_MIN_HEAT][0] <= base["heat_pump"]["heat_kw"] <= P.NUMBERS[P.HP_MAX_HEAT][0]   # outdoor curve
+    o = dict(OPTIONS, **{P.SUPPLY_TEMP_ENTITY: "number.max_flow_temp"})
+    # entity configured but missing / unavailable / implausible: the outdoor curve as before
+    for state in (None, "unavailable", "5"):
+        r2 = synthetic_raw()
+        if state is not None:
+            r2["states"]["number.max_flow_temp"] = dict(s=state, a={"unit_of_measurement": "°C"}, lc=r2["now"] - 3600)
+        r = planner.run(r2, o)
+        assert r["supply_temp"] is None and r["schedule"] == base["schedule"], state
+    hot, cold = synthetic_raw(), synthetic_raw()
+    hot["states"]["number.max_flow_temp"] = dict(s="40", a={"unit_of_measurement": "°C"}, lc=hot["now"] - 3600)
+    cold["states"]["number.max_flow_temp"] = dict(s="30", a={"unit_of_measurement": "°C"}, lc=cold["now"] - 3600)
+    rh, rc = planner.run(hot, o), planner.run(cold, o)
+    assert rh["supply_temp"] == 40.0 and rh["heat_pump"]["model"] == "supply_temp"
+    assert rh["settings"][P.SUPPLY_TEMP_ENTITY] == "number.max_flow_temp" and rh["settings"][P.HP_SUPPLY_SLOPE] == 0.855
+    tr = rh["heat_pump"]["room_temp_ref"]       # current room (about 20), at most min_temp (18.5 by default) + 0.5
+    assert tr == P.NUMBERS[P.MIN_TEMP][0] + P.SUPPLY_ROOM_ABOVE_MIN
+    assert rh["heat_pump"]["heat_kw"] > rc["heat_pump"]["heat_kw"] and rh["heat_pump"]["cop"] < rc["heat_pump"]["cop"]
+    # a lower supply temperature (less output per hour) needs longer heating for the same comfort
+    hours = lambda r: sum(b[1] for b in r["blocks"]) + sum(b[1] for b in r["blocks_tail"])
+    assert hours(rc) >= hours(rh)
+
+
+def test_hot_water_moves_to_the_edge_of_a_heating_run():
+    tz = ZoneInfo(TZ)
+    o = dict(OPTIONS, **{P.DHW_MODE: "plan"})
+    off = planner.run(synthetic_raw(), dict(o, **{P.DHW_AT_HEAT_EDGES: False}))
+    on = planner.run(synthetic_raw(), o)                     # default: on
+
+    def runs(r):
+        return [(dt.datetime.fromisoformat(a).timestamp(), dt.datetime.fromisoformat(a).timestamp() + h * 3600)
+                for a, h in r["blocks"] + r["blocks_tail"]]
+
+    def inside(r):
+        n = 0
+        for b in r["hot_water"]["blocks"]:
+            s, e = dt.datetime.fromisoformat(b["start"]).timestamp(), dt.datetime.fromisoformat(b["end"]).timestamp()
+            n += any(a < s and e < z for a, z in runs(r))
+        return n
+    assert inside(off) > 0                                   # the scenario has a charge in the middle of a heating run
+    assert inside(on) == 0 and runs(on) == runs(off)         # moved to an edge; the heating runs themselves are unchanged
+    mv = on["hot_water"]["moved_to_heat_edges"]
+    assert mv and off["hot_water"]["moved_to_heat_edges"] is None
+    for x in mv:
+        s, f = dt.datetime.fromisoformat(x["start"]), dt.datetime.fromisoformat(x["moved_from"])
+        assert s.astimezone(tz).date() == f.astimezone(tz).date() and s != f
+        assert any(abs(a - s.timestamp()) < 1 or abs(z - (s.timestamp() + 3600)) < 1 for a, z in runs(on))
+    by = {b["start"]: b for b in on["hot_water"]["blocks"]}
+    assert all(by[x["start"]]["moved_from"] == x["moved_from"] for x in mv)
+    # the charges keep their length, kind and energy; the exact cost changes only a little
+    assert sorted(round(b["kwh"], 2) for b in on["hot_water"]["blocks"] if b["kwh"]) == \
+        sorted(round(b["kwh"], 2) for b in off["hot_water"]["blocks"] if b["kwh"])
+    assert abs(on["cost"] - off["cost"]) < 0.25 and on["tr_min"] >= off["tr_min"] - 0.05
+    # hot-water load and space heat never overlap in the published per-quarter series
+    assert all(not (h > 0 and d > 0) for h, d in zip(on["heat_kw"], on["dhw_kw"]))
+
+
 def test_running_block_is_kept():
     raw = synthetic_raw()
     now = raw["now"]

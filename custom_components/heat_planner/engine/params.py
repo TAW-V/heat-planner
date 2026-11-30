@@ -46,6 +46,11 @@ COP_LOAD = "cop_load"
 COP_MIN = "cop_min"
 COP_MAX = "cop_max"
 START_RAMP = "start_ramp"              # fraction of the heat output delivered in the first 15 min of a block
+# optional: heat output from the maximum supply (flow) temperature of the heat pump (see model.heat_output):
+#   Q = slope x (T_supply - T_room) + offset + outdoor x To   (kW), T_supply read live from supply_temp_entity
+HP_SUPPLY_SLOPE = "hp_supply_slope"    # kW per K supply temperature above the room temperature
+HP_SUPPLY_OFFSET = "hp_supply_offset"  # kW
+HP_SUPPLY_OUTDOOR = "hp_supply_outdoor"  # kW per K outdoor temperature
 
 # ----------------------------------------------------------------------------------------------- prices / export
 NET_METERING = "net_metering"          # export is netted against import (export price = import price - fee)
@@ -120,6 +125,7 @@ DHW_CHARGE_MARGIN = "dhw_charge_margin"          # % added to the computed charg
 DHW_MAX_CHARGE_HOURS = "dhw_max_charge_hours"    # h, longest planned charge
 DHW_START_TEMP = "dhw_typical_start_temp"        # degC expected tank temperature at the start of a later charge
 DHW_START_GRACE = "dhw_start_grace_minutes"      # min after the start of a planned charge before the setpoint must show it runs
+DHW_AT_HEAT_EDGES = "dhw_at_heat_edges"          # a planned charge inside a heating run moves to its start or end (dhw_mode plan)
 
 DHW_MODES = ("off", "schedule", "plan")
 DHW_SIZINGS = ("model", "fixed")
@@ -131,6 +137,7 @@ OUTDOOR_TEMP_ENTITY = "outdoor_temp_entity"      # outdoor temperature sensor (h
 WEATHER_ENTITY = "weather_entity"                # hourly forecast (weather.get_forecasts)
 HEAT_OUTPUT_ENTITY = "heat_output_entity"        # heat pump heat output power (W or kW), history
 HEATING_ACTIVE_ENTITY = "heating_active_entity"  # optional: heat output counts as space heating only where this is > 0
+SUPPLY_TEMP_ENTITY = "supply_temp_entity"        # optional: maximum supply (flow) temperature of space heating (degC)
 PV_POWER_ENTITY = "pv_power_entity"              # PV power, history
 PV_FORECAST_ENTITIES = "pv_forecast_entities"    # Solcast-style forecast sensors (detailedForecast attribute)
 IMPORT_ENERGY_ENTITY = "import_energy_entity"    # grid import energy counter
@@ -156,7 +163,7 @@ LEGIONELLA_ENTITY = "legionella_entity"          # on while a legionella cycle r
 LEGIONELLA_LAST_ENTITY = "legionella_last_entity"  # optional: date/time the tank last reached legionella_temp (input_datetime/sensor)
 
 PRICE_SOURCES = ("tibber", "attributes")
-ENTITY_KEYS = (ROOM_TEMP_ENTITY, OUTDOOR_TEMP_ENTITY, WEATHER_ENTITY, HEAT_OUTPUT_ENTITY, HEATING_ACTIVE_ENTITY, PV_POWER_ENTITY,
+ENTITY_KEYS = (ROOM_TEMP_ENTITY, OUTDOOR_TEMP_ENTITY, WEATHER_ENTITY, HEAT_OUTPUT_ENTITY, HEATING_ACTIVE_ENTITY, SUPPLY_TEMP_ENTITY, PV_POWER_ENTITY,
                IMPORT_ENERGY_ENTITY, EXPORT_ENERGY_ENTITY, PV_ENERGY_ENTITY, HP_ENERGY_ENTITY, PRICE_ENTITY,
                PRICE_BREAKDOWN_ENTITY, PEAK_ENTITY, PRICE_FORECAST_ENTITY, NET_METERING_ENTITY, EXPORT_PRICE_ENTITY, BATTERY_SOC_ENTITY,
                DHW_SCHEDULE_ENTITY, DHW_TANK_ENTITY, DHW_LOW_ENTITY, DHW_SETPOINT_ENTITY, DHW_PAUSE_ENTITY, LEGIONELLA_ENTITY, LEGIONELLA_LAST_ENTITY, BAT_CAPACITY_ENTITY, BAT_CHARGE_POWER_ENTITY,
@@ -206,6 +213,9 @@ NUMBERS: dict[str, tuple[float, float, float]] = {
     COP_MIN: (2.5, 0.5, 10.0),
     COP_MAX: (6.5, 0.5, 15.0),
     START_RAMP: (0.6, 0.0, 1.0),
+    HP_SUPPLY_SLOPE: (0.855, 0.0, 5.0),
+    HP_SUPPLY_OFFSET: (-5.4, -50.0, 50.0),
+    HP_SUPPLY_OUTDOOR: (-0.04, -2.0, 2.0),
     NET_METERING_FEE: (0.0248, -1.0, 1.0),
     EXPORT_FIXED_COSTS: (0.1357, -1.0, 2.0),
     VAT_PERCENT: (21.0, 0.0, 50.0),
@@ -255,6 +265,7 @@ BOOLEANS: dict[str, bool] = {
     AVOID_PEAKS: True,
     PLAN_BATTERY: False,
     BAT_EXPORT: True,
+    DHW_AT_HEAT_EDGES: True,
 }
 TEXTS: dict[str, str] = {
     FORECAST_BIAS: "0",
@@ -274,6 +285,9 @@ DHW_ROOM_TEMP = 18.0               # degC around the tank
 DHW_KNOWN_HOURS = 3.0              # h: a charge starting this soon starts at the (cooled) current tank temperature
 DHW_COP_LIMITS = (1.0, 8.0)        # COP of a tank charge is clipped to this range
 DHW_MIN_HEAT_KW = 0.3              # kW, lower limit of the modelled heat rate
+SUPPLY_TEMP_RANGE = (15.0, 80.0)   # degC, plausible supply temperatures (outside: the outdoor-temperature curve is used)
+SUPPLY_MIN_HEAT_KW = 0.5           # kW, lower limit of the heat output from the supply temperature
+SUPPLY_ROOM_ABOVE_MIN = 0.5        # K: reference room temperature of the supply model = current room, at most min_temp + this
 
 
 def defaults() -> dict:

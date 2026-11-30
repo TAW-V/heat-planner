@@ -268,6 +268,10 @@
           "hp_knee_temp": "Knik-temperatuur",
           "hp_heat_slope": "Vermogensdaling per K",
           "hp_min_heat_kw": "Minimaal vollastvermogen",
+          "supply_temp_entity": "Maximale aanvoertemperatuur (optioneel)",
+          "hp_supply_slope": "Vermogen per K aanvoer boven kamer",
+          "hp_supply_offset": "Vermogen-offset",
+          "hp_supply_outdoor": "Vermogen per K buiten (aanvoermodel)",
           "cop_base": "COP basis",
           "cop_temp": "COP per K buiten",
           "cop_load": "COP per kW warmte",
@@ -279,7 +283,11 @@
           "hp_max_heat_kw": "Warmtevermogen bij vollast op en onder de knik-temperatuur.",
           "hp_knee_temp": "Hierboven daalt het vermogen met de helling.",
           "cop_base": "COP = basis + temperatuur x To - belasting x warmtevermogen, begrensd op min/max.",
-          "start_ramp": "Aandeel van het vermogen in het eerste kwartier van een blok."
+          "start_ramp": "Aandeel van het vermogen in het eerste kwartier van een blok.",
+          "supply_temp_entity": "Optioneel: maximale aanvoertemperatuur van de verwarming, bijv. de instelling max. aanvoertemperatuur van de warmtepomp. Als die is ingesteld en beschikbaar volgt het vollastvermogen daaruit: Q = helling x (aanvoer - kamer) + offset + buiten x To (kamer = geschatte huidige kamertemperatuur, hooguit minimum + 0,5 K). Anders geldt de buitentemperatuurcurve hierboven.",
+          "hp_supply_slope": "Alleen gebruikt met de aanvoertemperatuur-entiteit.",
+          "hp_supply_offset": "Alleen gebruikt met de aanvoertemperatuur-entiteit.",
+          "hp_supply_outdoor": "Alleen gebruikt met de aanvoertemperatuur-entiteit."
         }
       },
       "battery": {
@@ -357,6 +365,7 @@
           "dhw_setpoint_entity": "Entiteit boiler-setpoint (optioneel)",
           "dhw_start_grace_minutes": "Wachttijd startcontrole",
           "dhw_pause_entity": "Entiteit pauze warm water (optioneel)",
+          "dhw_at_heat_edges": "Warm water aan begin of eind van een stookblok",
           "dhw_hysteresis": "Hysterese",
           "dhw_charges_per_day": "Ladingen per dag",
           "dhw_min_gap_hours": "Minimale tijd tussen ladingen",
@@ -407,7 +416,8 @@
           "legionella_charge_hours": "Warmtepomp bezet per legionella- of heetlading (bij vaste duur).",
           "legionella_power_kw": "Elektrisch vermogen tijdens een legionella- of heetlading (bij vaste duur, bij de referentie-COP).",
           "dhw_hot_price_ratio": "0 = uit. Een geplande lading wordt een heetlading als de prijs hoogstens deze fractie van de mediaanprijs is.",
-          "dhw_hot_target_temp": "Boiler-setpoint van een heetlading."
+          "dhw_hot_target_temp": "Boiler-setpoint van een heetlading.",
+          "dhw_at_heat_edges": "Een geplande lading midden in een stookblok gaat naar het begin of het eind van dat blok (wat het goedkoopst is), zodat de verwarming niet onderbroken wordt. Alleen als de warmwaterregels (dag, pieken, tussentijd, legionella-venster, comfort) blijven kloppen."
         }
       }
     },

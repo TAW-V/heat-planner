@@ -268,6 +268,10 @@
           "hp_knee_temp": "Knee temperature",
           "hp_heat_slope": "Output drop per K",
           "hp_min_heat_kw": "Minimum full-load output",
+          "supply_temp_entity": "Maximum supply temperature (optional)",
+          "hp_supply_slope": "Output per K supply above room",
+          "hp_supply_offset": "Output offset",
+          "hp_supply_outdoor": "Output per K outdoor (supply model)",
           "cop_base": "COP base",
           "cop_temp": "COP per K outdoor",
           "cop_load": "COP per kW heat",
@@ -279,7 +283,11 @@
           "hp_max_heat_kw": "Full-load heat output at and below the knee temperature.",
           "hp_knee_temp": "Above this the output drops by the slope.",
           "cop_base": "COP = base + temperature x To - load x heat output, clipped to min/max.",
-          "start_ramp": "Share of the heat output in the first 15 minutes of a block."
+          "start_ramp": "Share of the heat output in the first 15 minutes of a block.",
+          "supply_temp_entity": "Optional: maximum supply (flow) temperature of space heating, e.g. the heat pump's max flow temperature setting. When set and available, the full-load output follows it: Q = slope x (supply - room) + offset + outdoor x To (room = estimated current room temperature, at most minimum + 0.5 K). Otherwise the outdoor-temperature curve above is used.",
+          "hp_supply_slope": "Used only with the supply temperature entity.",
+          "hp_supply_offset": "Used only with the supply temperature entity.",
+          "hp_supply_outdoor": "Used only with the supply temperature entity."
         }
       },
       "battery": {
@@ -357,6 +365,7 @@
           "dhw_setpoint_entity": "Tank setpoint entity (optional)",
           "dhw_start_grace_minutes": "Start check grace time",
           "dhw_pause_entity": "Hot water pause entity (optional)",
+          "dhw_at_heat_edges": "Hot water at the start or end of a heating run",
           "dhw_hysteresis": "Hysteresis",
           "dhw_charges_per_day": "Charges per day",
           "dhw_min_gap_hours": "Minimum time between charges",
@@ -407,7 +416,8 @@
           "legionella_charge_hours": "Heat pump busy per legionella or hot charge (sizing fixed).",
           "legionella_power_kw": "Electric power during a legionella or hot charge (sizing fixed, at the reference COP).",
           "dhw_hot_price_ratio": "0 = off. A planned charge becomes a hot charge when its price is at most this fraction of the median price.",
-          "dhw_hot_target_temp": "Tank setpoint of a hot charge."
+          "dhw_hot_target_temp": "Tank setpoint of a hot charge.",
+          "dhw_at_heat_edges": "A planned charge that falls inside a heating run is moved to the start or the end of that run (whichever costs less), so space heating is not interrupted. Only when the hot-water rules (day, peaks, gap, legionella window, comfort) still hold."
         }
       }
     },

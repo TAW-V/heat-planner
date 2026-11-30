@@ -17,8 +17,8 @@ from . import inputs as I
 from . import params as P
 from . import profile as HP
 from .dhw import plan_dhw, schedule_dhw
-from .model import DT, Model, dhw_charge, dhw_cop
-from .optimizer import battery_options, blocks, elec_cost, plan
+from .model import DT, Model, cop, dhw_charge, dhw_cop, heat_output
+from .optimizer import _exact, battery_options, blocks, elec_cost, plan
 
 _LOGGER = logging.getLogger(__name__)
 STEP = I.STEP
@@ -34,7 +34,8 @@ STATE_MAX_ROOM_DEV = 0.5         # K, |estimated - measured room temperature|
 STATE_RESET_HOURS = 12           # h of history for the second attempt
 # options echoed in the plan sensor (so dashboards can show the active settings)
 SETTINGS_SHOWN = (P.MIN_TEMP, P.MAX_TEMP, P.HARD_MIN_TEMP, P.NIGHT_MIN_TEMP, P.NIGHT_START_HOUR, P.NIGHT_END_HOUR, P.SAFETY_MARGIN, P.MARGIN_PENALTY, P.COMFORT_PENALTY,
-                  P.MIN_BLOCK_HOURS, P.START_COST, P.TAIL_HOURS, P.AVOID_PEAKS, P.PLAN_BATTERY, P.DHW_MODE, P.HEAT_LOSS, P.MASS_CAPACITY)
+                  P.MIN_BLOCK_HOURS, P.START_COST, P.TAIL_HOURS, P.AVOID_PEAKS, P.PLAN_BATTERY, P.DHW_MODE, P.HEAT_LOSS, P.MASS_CAPACITY,
+                  P.SUPPLY_TEMP_ENTITY, P.HP_SUPPLY_SLOPE, P.HP_SUPPLY_OFFSET, P.HP_SUPPLY_OUTDOOR)
 
 
 class PlanError(Exception):
@@ -75,6 +76,27 @@ def live_dhw_low(p: dict, st: dict) -> dict:
     _, lo, hi = P.NUMBERS[P.DHW_LOW]
     p[P.DHW_LOW] = min(max(v, lo), hi)
     return {P.DHW_LOW: eid}
+
+
+def live_supply_temp(p: dict, st: dict, room: float) -> dict:
+    """maximum supply temperature from the optional supply_temp_entity: sets p['_supply_temp'] and the reference room
+    temperature p['_room_ref'] used by model.heat_output (Q = slope x (T_supply - T_room) + offset + outdoor x To).
+    T_room = the estimated current room temperature, but at most min_temp + SUPPLY_ROOM_ABOVE_MIN (and not below
+    hard_min_temp): heating blocks run when the room is near its minimum (it then warms by roughly a kelvin), so a
+    room that is warm now does not lower the output of a block that starts hours later; a room that is cold now does
+    raise it. One value for the whole horizon keeps the optimiser linear. Not configured, unavailable or outside
+    SUPPLY_TEMP_RANGE: None (the outdoor-temperature curve is used). Returns the attribute dict for the plan sensor."""
+    p["_supply_temp"] = p["_room_ref"] = None
+    eid = p.get(P.SUPPLY_TEMP_ENTITY)
+    v = I.temp_c(I.state_num(st, eid), I.state_unit(st, eid)) if eid else None
+    if v is not None and not P.SUPPLY_TEMP_RANGE[0] <= v <= P.SUPPLY_TEMP_RANGE[1]:
+        v = None
+    if v is None:
+        return dict(model="outdoor_curve", supply_temp=None, supply_temp_entity=eid or None, room_temp_ref=None)
+    r = room if room is not None and math.isfinite(room) else p[P.MIN_TEMP]
+    p["_supply_temp"] = float(v)
+    p["_room_ref"] = max(min(float(r), p[P.MIN_TEMP] + P.SUPPLY_ROOM_ABOVE_MIN), p[P.HARD_MIN_TEMP])
+    return dict(model="supply_temp", supply_temp=round(float(v), 1), supply_temp_entity=eid, room_temp_ref=round(p["_room_ref"], 2))
 
 
 def live_battery(p: dict, st: dict) -> dict:
@@ -534,6 +556,133 @@ def dhw_running(raw: dict, p: dict, previous: dict | None, tank: float | None, s
     return None, dict(state="not_started", setpoint=sp, start=a, confirmed=False, since=since)
 
 
+DHW_EDGE_COMFORT_TOL = 0.02   # K x slots: a moved charge may not add more room-temperature deficit below the floor than this
+
+
+def dhw_to_heat_edges(p: dict, model: Model, x0, inp: dict, o: dict, dres: dict, tz: ZoneInfo, now: float,
+                      tank: float | None = None, leg: dict | None = None, not_before: float | None = None,
+                      last_end: float | None = None) -> list[dict]:
+    """move planned hot-water charges that lie inside a heating run to its start or its end, so space heating runs without
+    an interruption (option dhw_at_heat_edges). The heating schedule (u) itself is kept: the run is the same slots, only the
+    hot-water slots (no space heat, hot-water load) move within it. The edge with the lower exact objective (same model and
+    objective as the post-check, battery schedule fixed) is used, also when it costs a little more than the original spot.
+    An edge is only used when it keeps the rules of the hot-water planner: not now (slot 0), the same calendar day, outside
+    peak periods (avoid_peaks) / external legionella cycles / other charges, the minimum gap to the other charges (where the
+    original kept it), a legionella charge within its window, the heat pump would start it (tank below setpoint - hysteresis
+    for a start within the next hours), no pause, and no extra comfort deficit. Running charges are never moved.
+    Updates o, inp and dres in place; returns [{start, end, moved_from}] of the moved charges."""
+    ctx = o.get("_ctx")
+    if not ctx or not dres or not dres.get("details"):
+        return []
+    t = np.asarray(inp["t"], float)
+    N = len(t)
+    u = np.asarray(o["u"], int)
+    dhw = np.asarray(inp["dhw"], bool).copy()
+    dkw = np.asarray(inp["dhw_kw"], float).copy()
+    dheat = np.asarray(inp["dhw_heat"], float).copy()
+    blocked = np.asarray(ctx["peak"], bool) if p[P.AVOID_PEAKS] else np.zeros(N, bool)
+    gap = int(round(p[P.DHW_MIN_GAP] / DT))
+    targets = dict(normal=p[P.DHW_TARGET], hot=p[P.DHW_HOT_TARGET], legionella=p[P.LEGIONELLA_SETPOINT])
+    day = [dt.datetime.fromtimestamp(x, tz).date() for x in t]
+    ctx = dict(ctx)
+    ctx["bat_kw"] = np.asarray(o["bat"], float) if ctx.get("bat") else np.zeros(N)
+    base_floor = np.asarray(ctx["base"], float)
+
+    def evaluator(mask, kw):
+        c = dict(ctx, dkw=kw, Q=np.where(mask, 0.0, ctx["Qf"]), Pel_run=np.where(mask, 0.0, ctx["Pel_full"]))
+        return _exact(model, x0, c)[1], c
+
+    def deficit(c, full):
+        U = Model.U(c["To"], c["PV"], full["q"], c["E"])
+        X = model.sim(x0, U)
+        return float(np.maximum(0, base_floor - X[1:, 0]).sum()), X
+
+    def slot(ts):
+        return int(round((float(ts) - t[0]) / STEP))
+
+    moved = []
+    pr, fd = np.asarray(inp["price"], float), np.asarray(inp["feed"], float)
+    net0 = np.asarray(inp["E"], float) - np.asarray(inp["PV"], float)
+    lslot = None if last_end is None else (float(last_end) - t[0]) / STEP
+    for d in sorted(dres["details"], key=lambda x: x["start"]):
+        k, m = slot(d["start"]), slot(d["end"]) - slot(d["start"])
+        if m <= 0 or k <= 0 or k + m > N or not dhw[k:k + m].all() or not (u[k:k + m] == 1).all():
+            continue          # only a charge the heating run spans (the run keeps its slots, the charge moves inside it)
+        # the heating run around the charge: consecutive slots with heating on (u = 1) or this charge
+        on = (u == 1)
+        on[k:k + m] = True
+        a, b = k, k + m
+        while a > 0 and on[a - 1]:
+            a -= 1
+        while b < N and on[b]:
+            b += 1
+        if a == k or b == k + m or not (u[a:k] == 1).any() or not (u[k + m:b] == 1).any():
+            continue          # already at an edge (or no heating on one side)
+        kind = d.get("kind", "normal")
+        others = [(slot(x), slot(y)) for x, y in dres["blocks"] if slot(x) != k]
+        own = dhw.copy()
+        own[k:k + m] = False          # slots of all other hot-water use (other charges, the heat pump's own charge)
+        mask0 = dhw.copy()
+        ev0, c0 = evaluator(mask0, dkw)
+        J0, f0 = ev0(u, full=True)
+        def0, _ = deficit(c0, f0)
+        best = None
+        for kn in (a, b - m):
+            if kn == k or kn < 1 or kn + m > N or day[kn] != day[k]:
+                continue
+            if blocked[kn:kn + m].any():
+                continue
+            if own[kn:kn + m].any() or (not_before is not None and t[kn] < float(not_before) - 1e-6):
+                continue
+            if any((k >= y + gap and kn < y + gap) if y <= k else (k + m + gap <= x and kn + m + gap > x) for x, y in others):
+                continue
+            if lslot is not None and k >= lslot + gap and kn < lslot + gap:
+                continue
+            if kind == "legionella" and leg is not None:
+                lo = float(leg.get("earliest") or t[0])
+                hi = (t[0] + 86400) if leg.get("overdue") else float(leg["due"])
+                if t[kn] < lo - 1e-6 or t[kn] + m * STEP > hi + 1e-6:
+                    continue
+            if tank is not None and (t[kn] - now) / 3600.0 <= P.DHW_KNOWN_HOURS and tank >= targets.get(kind, p[P.DHW_TARGET]) - p[P.DHW_HYST] - 1e-6:
+                continue
+            mask = own.copy()
+            mask[kn:kn + m] = True
+            kw = np.where(own, dkw, 0.0)
+            kw[kn:kn + m] = dkw[k:k + m]
+            ev, c = evaluator(mask, kw)
+            J, full = ev(u, full=True)
+            dfc, X = deficit(c, full)
+            if dfc > def0 + DHW_EDGE_COMFORT_TOL or not math.isfinite(J):
+                continue
+            if best is None or J < best[0]:
+                best = (J, kn, mask, kw, full, X)
+        if best is None:
+            continue
+        J, kn, mask, kw, full, X = best
+        hq = np.where(own, dheat, 0.0)
+        hq[kn:kn + m] = dheat[k:k + m]
+        e = kw[kn:kn + m]
+        dhw, dkw, dheat = mask, kw, hq
+        o.update(Qd=full["q"], Pel=full["pel"], net=full["net"], cost=full["cost"], Tr=X[:, 0], Ts=X[:, 1])
+        t_old = d["start"]
+        d.update(start=t[kn], end=t[kn] + m * STEP, moved_from=float(t_old),
+                 cost=float(DT * ((pr[kn:kn + m] * np.maximum(net0[kn:kn + m] + e, 0) - fd[kn:kn + m] * np.maximum(-(net0[kn:kn + m] + e), 0))
+                                  - (pr[kn:kn + m] * np.maximum(net0[kn:kn + m], 0) - fd[kn:kn + m] * np.maximum(-net0[kn:kn + m], 0))).sum()),
+                 price=float((pr[kn:kn + m] * e).sum() / max(1e-9, e.sum())),
+                 provisional=bool(not np.asarray(inp["known"])[kn:kn + m].all()))
+        dres["blocks"] = sorted((t[kn], t[kn] + m * STEP) if slot(x) == k else (x, y) for x, y in dres["blocks"])
+        dres["kinds"] = {(float(t[kn]) if abs(kk - float(t_old)) < 1 else kk): v for kk, v in dres["kinds"].items()}
+        li = dres.get("legionella") or {}
+        if kind == "legionella" and li.get("start") is not None and abs(li["start"] - float(t_old)) < 1:
+            li.update(start=float(t[kn]), end=float(t[kn] + m * STEP))
+        moved.append(dict(start=float(t[kn]), end=float(t[kn] + m * STEP), moved_from=float(t_old), cost_change=float(J - J0)))
+    if moved:
+        dres["details"].sort(key=lambda x: x["start"])
+        inp["dhw"], inp["dhw_kw"], inp["dhw_heat"] = dhw, dkw, dheat
+        dres["dhw"], dres["dhw_kw"], dres["dhw_heat"] = dhw, dkw, dheat
+    return moved
+
+
 def forced_slots(hb, t0: float, N: int, min_block_hours: float):
     """(bool array of slots in which heating must run, slots the running block already ran) for a running block hb = (start, end):
     forced from t0 until start + minimum block length only (never beyond its planned end)"""
@@ -576,6 +725,7 @@ def run(raw: dict, options: dict, lang: str = "en", previous: dict | None = None
         _LOGGER.debug("implausible history samples left out: %s", hinfo["dropped"])
     if state_reset:
         _LOGGER.warning("implausible state estimate (%s), now [%.2f, %.2f, %.2f]", state_reset, *x0)
+    hp_info = live_supply_temp(p, st, float(x0[0]) if np.isfinite(x0[0]) else cur)
     inp, ps, tk_end = build_inputs(raw, p, tz, t0, prof)
     t = inp["t"]
     N = len(t)
@@ -642,6 +792,12 @@ def run(raw: dict, options: dict, lang: str = "en", previous: dict | None = None
     force, r0 = forced_slots(hb, t0, N, p[P.MIN_BLOCK_HOURS])
     tt = time.time()
     o = plan(p, model, inp, x0, r0=r0, battery=bat, soc0=soc0, force=force)
+    moved = []
+    if dres is not None and p[P.DHW_AT_HEAT_EDGES]:
+        try:
+            moved = dhw_to_heat_edges(p, model, x0, inp, o, dres, tz, now, tank=tank, leg=leg, not_before=dpause, last_end=last_end)
+        except Exception as ex:  # noqa: BLE001 - optional refinement, never breaks a plan
+            _LOGGER.warning("hot-water charges not moved to the heating edges: %s", ex)
     secs = time.time() - tt
     bl = blocks(o["u"][:nk], t0)
     if hb and bl and bl[0][0] == t0 and hb[0] < t0:   # report the running block from its original start
@@ -779,7 +935,8 @@ def run(raw: dict, options: dict, lang: str = "en", previous: dict | None = None
             kind = d.get("kind", "normal")
             det.append(dict(start=_iso(d["start"], tz), end=_iso(d["end"], tz), kwh=round(d["kwh"], 2),
                             cost=round(d["cost"], 2), price=round(d["price"], 4), provisional=d["provisional"],
-                            kind=kind, setpoint=_sp(kind), heat_kwh=_r(d.get("heat_kwh"), 2), start_temp=_r(d.get("start_temp"), 1)))
+                            kind=kind, setpoint=_sp(kind), heat_kwh=_r(d.get("heat_kwh"), 2), start_temp=_r(d.get("start_temp"), 1),
+                            **({"moved_from": _iso(d["moved_from"], tz)} if d.get("moved_from") is not None else {})))
         for a, b in dres["fixed"]:
             kind = dres["kinds"].get(float(a), "normal")
             det.insert(0, dict(start=_iso(a, tz), end=_iso(b, tz), kwh=None, cost=None, price=None, provisional=False, running=True,
@@ -794,11 +951,18 @@ def run(raw: dict, options: dict, lang: str = "en", previous: dict | None = None
                                                 mode, lang, tz),
                             legionella=_legionella_attr(leg, dres, p, tz),
                             paused_until=_iso(dpause, tz) if dpause else None,
+                            moved_to_heat_edges=[dict(start=_iso(x["start"], tz), moved_from=_iso(x["moved_from"], tz),
+                                                      cost_change=round(x["cost_change"], 3)) for x in moved] or None,
                             start_check=dict(state=dcheck.get("state"), setpoint=_r(dsp, 1),
                                              since=_iso(dcheck["since"], tz) if dcheck.get("since") else None))
     res["_dhw_blocks"] = _dhw_block_state(dres, dcheck, now)
     res["_heat_blocks"] = [list(b) for b in bl]
-    res["settings"] = {k: p[k] for k in SETTINGS_SHOWN}
+    # heat pump model used for this plan (full-load space-heating output and COP in the current quarter)
+    q0 = float(heat_output(p, inp["To"][:1])[0]) if N else None
+    hp_info.update(heat_kw=_r(q0), cop=_r(cop(p, inp["To"][:1], [q0])[0]) if N else None)
+    res["supply_temp"] = hp_info["supply_temp"]
+    res["heat_pump"] = hp_info
+    res["settings"] = {k: p.get(k) for k in SETTINGS_SHOWN}
     return res
 
 
