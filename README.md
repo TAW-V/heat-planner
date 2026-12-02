@@ -27,7 +27,9 @@ Every 15 minutes (configurable) the planner:
    gap apart, outside peak periods and outside a running legionella cycle.
 4. **Plans space heating and the battery jointly** with dynamic programming over 15-minute slots: heating
    blocks of at least the minimum length at the heat pump's full-load output, battery charge/discharge on a
-   ~0.1 kWh grid (anchored so the minimum and maximum charge are exact levels; steps never exceed the power limits). The heat pump cannot heat while it charges the tank, so the hot water charges are busy slots.
+   ~0.1 kWh grid (anchored so the minimum and maximum charge are exact levels; the step, between 0.085 and 0.12 kWh, is
+   chosen so that full charge and discharge power are whole steps, at most 0.5 % above the limits; with equal prices a
+   tiny tie-breaker prefers fewer quarters at full power). The heat pump cannot heat while it charges the tank, so the hot water charges are busy slots.
 5. **Publishes the result** in three sensors.
 
 ### Household profile
@@ -335,7 +337,9 @@ from the battery energy counters when both are configured and have statistics to
 `sensor.<name>_battery`: state = readable summary (e.g. `Charge 12:00-13:00 3.5 kWh (solar)`), or `off`.
 Attributes: `blocks` (action, start, end, kWh, via), `soc` (kWh per quarter), `code` (`start|letters`, one letter per
 quarter: `C` charge from solar, `F` charge from the grid, `D` discharge for the house, `X` discharge with export,
-`P` idle), `prices`, `feed_in_prices`. The battery is optimised over the tail too (expected prices); that part is
+`P` idle; a discharge below full power whose planned export is smaller than one grid step is `D`: it only exists because
+the grid cannot match the house load, so an executor should cover the house to net zero), `soc_step` (kWh of one grid step;
+`soc` values are multiples of it from the minimum, published to 0.001 kWh), `prices`, `feed_in_prices`. The battery is optimised over the tail too (expected prices); that part is
 tentative and published separately: `horizon_end`, `code_tail` (letters, first one = the slot starting at `horizon_end`),
 `soc_tail` (kWh at the end of each tail slot; the last value of `soc` is the charge at `horizon_end`), `blocks_tail`,
 `prices_tail`, `feed_in_prices_tail`. Energy still stored at the end of the tail is valued at no less than its export

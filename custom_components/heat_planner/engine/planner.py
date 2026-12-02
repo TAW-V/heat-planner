@@ -905,14 +905,15 @@ def run(raw: dict, options: dict, lang: str = "en", previous: dict | None = None
     res["blocks_without_battery"] = alt
     # ------------------------------------------------------------------ battery output
     if joint:
-        code_all = battery_code(o)
+        code_all = battery_code(o, bat["eta_d"])
         code = code_all[:nk]
         segs = battery_segments(t0, code, o["bat"][:nk], tz)
         t_end = t0 + nk * STEP
         segs_tail = battery_segments(t_end, code_all[nk:], o["bat"][nk:], tz)
         res["battery"] = dict(code=(dt.datetime.fromtimestamp(t0, tz).strftime("%Y-%m-%dT%H:%M") + "|" + code)[:255],
-                              soc=[round(float(v), 2) for v in o["soc"][:nk + 1]], blocks=segs,
+                              soc=[round(float(v), 3) for v in o["soc"][:nk + 1]], blocks=segs,
                               summary=battery_summary(segs, lang), capacity=p[P.BAT_CAPACITY], soc_now=round(soc0, 2),
+                              soc_step=_r(o.get("soc_step"), 4),
                               charge_kw=round(p[P.BAT_CHARGE_KW], 3), discharge_kw=round(p[P.BAT_DISCHARGE_KW], 3),
                               live_charge_kw=_r(bat.get("p_ch0"), 3), live_discharge_kw=_r(bat.get("p_dis0"), 3),
                               min_soc=round(p[P.BAT_MIN_SOC], 1), max_soc=round(p[P.BAT_MAX_SOC], 1), live_limits=live,
@@ -921,7 +922,7 @@ def run(raw: dict, options: dict, lang: str = "en", previous: dict | None = None
                               # tentative plan after horizon_end (expected prices): slot i starts at horizon_end + i x 15 min,
                               # soc_tail[i] = charge at the end of that slot (soc[-1] is the charge at horizon_end)
                               horizon_end=_iso(t_end, tz), code_tail=code_all[nk:],
-                              soc_tail=[round(float(v), 2) for v in o["soc"][nk + 1:]], blocks_tail=segs_tail,
+                              soc_tail=[round(float(v), 3) for v in o["soc"][nk + 1:]], blocks_tail=segs_tail,
                               prices_tail=[round(float(v), 4) for v in inp["price"][nk:]],
                               feed_in_prices_tail=[round(float(v), 4) for v in inp["feed"][nk:]])
     # ------------------------------------------------------------------ hot water output
@@ -1012,16 +1013,24 @@ def _num(x: float, lang: str) -> str:
     return s.replace(".", ",") if lang == "nl" else s
 
 
-def battery_code(o: dict) -> str:
-    """one letter per slot: C charge from solar, F charge from the grid, D discharge for the house, X with export, P idle"""
+def battery_code(o: dict, eta_d: float | None = None) -> str:
+    """one letter per slot: C charge from solar, F charge from the grid, D discharge for the house, X with export, P idle.
+    A discharge whose planned export is smaller than one grid step (soc_step x eta_d per slot) only exists because the
+    battery grid cannot match the house load exactly: its intent is to cover the house, so it is D (the executor then
+    tracks the house to net zero and the rest stays in the battery). At full discharge power it stays X (export intended)."""
     net0 = o["net"] - o["bat"]
+    ds = o.get("soc_step")
+    x_min = ds * eta_d / DT if ds and eta_d else 0.0   # grid-side kW of one discharge step
+    jd = o.get("dis_steps_max")
     code = ""
     for k in range(len(o["bat"])):
         b = o["bat"][k]
         if b > 0.05:
             code += "C" if net0[k] < -0.05 and b * DT <= -net0[k] * DT + 0.2 else "F"
         elif b < -0.05:
-            code += "D" if o["net"][k] >= -0.05 else "X"
+            small = (net0[k] > 0.05 and -o["net"][k] < x_min - 1e-6
+                     and (jd is None or round(-b * DT / (ds * eta_d)) < jd))   # not at full discharge power
+            code += "D" if o["net"][k] >= -0.05 or small else "X"
         else:
             code += "P"
     return code

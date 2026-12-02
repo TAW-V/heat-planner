@@ -1,7 +1,7 @@
 """Dynamic-programming optimiser for space heating (+ optional home battery) over 15-minute slots.
 
 State: room temperature x (mass - room) grid (bilinear interpolation of the value function), block run-length
-(minimum block length) and, in joint mode, the battery state of charge on a 0.2 kWh grid.
+(minimum block length) and, in joint mode, the battery state of charge on a ~0.1 kWh grid (step chosen so full charge/discharge power are whole steps).
 Decisions per slot: heating off / start / run (full-load heat output, no modulation) and battery charge/discharge.
 Objective: import cost - export revenue + battery wear + start cost + comfort penalty - terminal value of stored
 heat and battery energy. The forward pass re-simulates the exact 3-state model with the value function; the
@@ -24,7 +24,10 @@ from .model import DT, Model, cop, heat_output, margin
 TERMINAL_FRACTION = 0.5  # stored heat/energy at the end is valued at this share of the expected cost of producing it
 TR_STEP = 0.1
 DL_STEP = 0.2
-SOC_STEP = 0.1          # nominal battery grid step (kWh); adjusted slightly so min and max charge are grid levels
+SOC_STEP = 0.1          # nominal battery grid step (kWh); adjusted so min and max charge are grid levels and full power fits
+SOC_STEP_RANGE = (0.85, 1.2)  # the step may deviate this much from the nominal step to make full power a whole number of steps
+STEP_TOLERANCE = 0.005  # a full-power step may exceed the power limit by at most 0.5 % (the executor clips to the limit anyway)
+BAT_TIE = 5e-5          # tie-breaker per slot with battery action (currency): equal prices -> fewer quarters at full power
 CHECKPOINT = 12
 VALUE_DTYPE = np.float32  # value function arrays: float32 halves the memory traffic of the DP (costs stay exact to ~1e-5)
 
@@ -41,13 +44,40 @@ def battery_options(p: dict) -> dict:
     return out
 
 
+def max_steps(kwh: float, ds: float) -> int:
+    """largest number of grid steps for `kwh` per slot; a step may exceed it by at most STEP_TOLERANCE"""
+    return max(0, int(math.floor(kwh / ds * (1 + STEP_TOLERANCE) + 1e-9)))
+
+
 def soc_grid(bat: dict) -> tuple[np.ndarray, float]:
-    """battery grid (kWh) and its step: uniform, step <= the nominal step, anchored so that the minimum and the maximum
-    charge are exact grid levels; it extends below/above them to 0..capacity so any current charge can be mapped"""
+    """battery grid (kWh) and its step: uniform, anchored so that the minimum and the maximum charge are exact grid levels;
+    it extends below/above them to 0..capacity so any current charge can be mapped.
+    With power limits in `bat` (p_ch, p_dis, eta_c, eta_d) the number of steps between minimum and maximum is chosen within
+    SOC_STEP_RANGE x the nominal step so that the full charge and discharge power per slot are (nearly) whole steps;
+    otherwise the step is the nominal step or slightly less."""
     cap, lo, hi = bat["cap"], bat["soc_min"], bat["soc_max"]
     nom = bat["ds"]
-    n = int(math.ceil((hi - lo) / nom - 1e-9))
-    ds = (hi - lo) / n if n > 0 and hi - lo >= nom else nom   # narrow band (< one step): nominal step, min on the grid
+    span = hi - lo
+    if span < nom:                                         # narrow band (< one step): nominal step, min on the grid
+        ds = nom
+    elif bat.get("p_ch") is None or bat.get("p_dis") is None:
+        ds = span / int(math.ceil(span / nom - 1e-9))
+    else:
+        e_ch = max(0.0, bat["p_ch"]) * DT * bat["eta_c"]   # stored kWh per slot at full charge power
+        e_dis = max(0.0, bat["p_dis"]) * DT / bat["eta_d"]  # removed kWh per slot at full discharge power
+
+        def use(e, d):
+            return 1.0 if e <= 1e-9 else min(1.0, max_steps(e, d) * d / e)
+
+        best = None
+        n_lo = max(1, int(math.ceil(span / (nom * SOC_STEP_RANGE[1]) - 1e-9)))
+        n_hi = max(n_lo, int(math.floor(span / (nom * SOC_STEP_RANGE[0]) + 1e-9)))
+        for n in range(n_lo, n_hi + 1):
+            d = span / n
+            key = (round(use(e_ch, d) + use(e_dis, d), 3), -abs(d - nom))   # most power used, then closest to nominal
+            if best is None or key > best[0]:
+                best = (key, d)
+        ds = best[1]
     k0 = int(math.floor(lo / ds + 1e-9))                  # levels below the minimum
     k1 = int(math.floor((cap - lo) / ds + 1e-9))          # levels above the minimum (up to the capacity)
     return lo + np.arange(-k0, k1 + 1) * ds, ds
@@ -114,12 +144,12 @@ def plan(p: dict, model: Model, inp: dict, x0, r0: int = 0, soc0: float = 0.0, b
     if bat is not None:
         socg, ds = soc_grid(bat)
         S = len(socg)
-        Jc = int(math.floor(bat["p_ch"] * DT * bat["eta_c"] / ds + 1e-9))
-        Jd = int(math.floor(bat["p_dis"] * DT / bat["eta_d"] / ds + 1e-9))
+        Jc = max_steps(bat["p_ch"] * DT * bat["eta_c"], ds)
+        Jd = max_steps(bat["p_dis"] * DT / bat["eta_d"], ds)
         js = np.arange(-Jd, Jc + 1)
         # first slot (current quarter): optional live limits
-        Jc0 = Jc if bat.get("p_ch0") is None else min(Jc, int(math.floor(bat["p_ch0"] * DT * bat["eta_c"] / ds + 1e-9)))
-        Jd0 = Jd if bat.get("p_dis0") is None else min(Jd, int(math.floor(bat["p_dis0"] * DT / bat["eta_d"] / ds + 1e-9)))
+        Jc0 = Jc if bat.get("p_ch0") is None else min(Jc, max_steps(bat["p_ch0"] * DT * bat["eta_c"], ds))
+        Jd0 = Jd if bat.get("p_dis0") is None else min(Jd, max_steps(bat["p_dis0"] * DT / bat["eta_d"], ds))
         first_off = (js > Jc0) | (js < -Jd0)
         sok = (socg >= bat["soc_min"] - 1e-9) & (socg <= bat["soc_max"] + 1e-9)
     else:
@@ -163,15 +193,17 @@ def plan(p: dict, model: Model, inp: dict, x0, r0: int = 0, soc0: float = 0.0, b
 
     if bat:
         bk_all = np.where(js > 0, js * ds / bat["eta_c"], js * ds * bat["eta_d"]) / DT   # grid-side kW (+ = charge)
+        tie = np.where(js != 0, BAT_TIE, 0.0)   # only decides between (nearly) equal plans; not part of the reported cost
     else:
         bk_all = np.zeros(1)
+        tie = np.zeros(1)
 
     def slot_cost(k, pel):
         base = E[k] + dkw[k] + pel - PV[k]
         net = base + bk_all
         c = DT * (pr[k] * np.maximum(net, 0) - f[k] * np.maximum(-net, 0))
         if bat:
-            c = c + bat["wear"] * np.where(js < 0, -js * ds * bat["eta_d"], 0)
+            c = c + bat["wear"] * np.where(js < 0, -js * ds * bat["eta_d"], 0) + tie
             if not bat["export"]:
                 c = np.where((js < 0) & (net < min(0.0, base) - 1e-9), INF, c)
             if k == 0:
@@ -292,13 +324,14 @@ def plan(p: dict, model: Model, inp: dict, x0, r0: int = 0, soc0: float = 0.0, b
             if bat:
                 out["bat"][k] = (j * ds / bat["eta_c"] if j > 0 else j * ds * bat["eta_d"]) / DT
             out["net"][k] = E[k] + dkw[k] + pel - PV[k] + out["bat"][k]
-            out["cost"][k] = cc
+            out["cost"][k] = cc - (BAT_TIE if bat and j != 0 else 0.0)
             x = xn
             r = rn
             si = si + j
             out["Tr"][k + 1], out["Ts"][k + 1] = x[0], x[1]
             out["soc"][k + 1] = socg[si] if bat else 0
-    out.update(floor=floor, base_floor=base_floor, vh=vh, vb=vb)
+    out.update(floor=floor, base_floor=base_floor, vh=vh, vb=vb, soc_step=ds if bat else None,
+               dis_steps_max=int(Jd) if bat else None)
     ctx = dict(N=N, L=L, r0=int(min(r0, L)), fon=fon, peak=peak, Q=Q, Pel_run=Pel_run, ramp=ramp, E=E, PV=PV, dkw=dkw, pr=pr, f=f,
                floor=floor, floor_end=floor_end, base=base_floor, ceil=ceil, hard=hard, tr_lo=tr_lo, tr_hi=tr_hi, pen_soft=pen_soft, pen_hard=pen_hard,
                start_cost=float(p[P.START_COST]), vh=vh, Cr=Cr, Cs=Cs, To=To, bat=bat,

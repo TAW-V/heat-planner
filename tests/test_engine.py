@@ -448,8 +448,61 @@ def test_battery_soc_grid():
     r = planner.run(synthetic_raw(), o)
     soc = np.array(r["battery"]["soc"])
     d = np.diff(soc) / 0.25
-    assert d.max() <= 2.4 * 0.922 + 1e-6 and -d.max() <= 2.4 / 0.922 + 1e-6 and -d.min() <= 2.4 / 0.922 + 1e-6
-    assert soc[1:].min() >= 7.1 * 0.02 - 0.006           # soc is published rounded to 0.01 kWh
+    tol = 1 + O.STEP_TOLERANCE
+    assert d.max() <= 2.4 * 0.922 * tol + 0.004 and -d.min() <= 2.4 / 0.922 * tol + 0.004   # soc published to 0.001 kWh
+    assert soc[1:].min() >= 7.1 * 0.02 - 0.0006
+    assert r["battery"]["soc_step"] > 0
+
+
+def test_battery_grid_reaches_full_power():
+    """the SoC step is chosen so that full charge and discharge power are (nearly) whole steps; min and max stay levels"""
+    from heat_planner.engine import optimizer as O
+    for cap, mn, pc, pd in ((7.3, 2, 3.0, 3.0), (7.1, 2, 3.0, 3.0), (7.1, 3, 2.4, 2.4), (7.0, 0, 3.5, 3.5), (7.3, 10, 3.0, 2.0)):
+        bat = dict(cap=cap, soc_min=cap * mn / 100, soc_max=cap, ds=O.SOC_STEP, p_ch=pc, p_dis=pd, eta_c=0.922, eta_d=0.922)
+        g, ds = O.soc_grid(bat)
+        assert O.SOC_STEP * O.SOC_STEP_RANGE[0] - 1e-9 <= ds <= O.SOC_STEP * O.SOC_STEP_RANGE[1] + 1e-9
+        assert np.abs(g - bat["soc_min"]).min() < 1e-9 and np.abs(g - bat["soc_max"]).min() < 1e-9
+        ch = O.max_steps(pc * 0.25 * 0.922, ds) * ds / 0.922 / 0.25
+        dis = O.max_steps(pd * 0.25 / 0.922, ds) * ds * 0.922 / 0.25
+        assert pc * 0.95 <= ch <= pc * (1 + O.STEP_TOLERANCE) + 1e-9, (cap, mn, pc, ds, ch)
+        assert pd * 0.95 <= dis <= pd * (1 + O.STEP_TOLERANCE) + 1e-9, (cap, mn, pd, ds, dis)
+    # 7.3 kWh, 2 %, 3 kW both ways: both within 1 % of the limit
+    g, ds = O.soc_grid(dict(cap=7.3, soc_min=0.146, soc_max=7.3, ds=O.SOC_STEP, p_ch=3.0, p_dis=3.0, eta_c=0.922, eta_d=0.922))
+    assert O.max_steps(0.6915, ds) * ds / 0.922 * 4 >= 2.97 and O.max_steps(0.75 / 0.922, ds) * ds * 0.922 * 4 >= 2.97
+
+
+def test_equal_prices_prefer_full_power_quarters():
+    """hourly prices (4 equal quarters): grid charging uses few quarters, at most one of them below full power per hour"""
+    tz = ZoneInfo(TZ)
+    now = dt.datetime(2026, 11, 3, 22, 7, tzinfo=tz).timestamp()
+    raw = synthetic_raw(now)
+    raw["states"]["sensor.battery_energy"]["s"] = "0.2"
+    o = dict(OPTIONS, **{P.PLAN_BATTERY: True, P.BAT_CHARGE_KW: 3.0, P.BAT_DISCHARGE_KW: 3.0, P.BAT_CAPACITY: 7.3, P.BAT_MIN_SOC: 2.0})
+    b = planner.run(raw, o)["battery"]
+    soc = np.array(b["soc"])
+    code = b["code"].split("|")[1]
+    t0 = dt.datetime.fromisoformat(b["code"].split("|")[0]).replace(tzinfo=tz)
+    w = np.diff(soc) / 0.922 * 4
+    hours = {}
+    for k, c in enumerate(code):
+        if c == "F":
+            hours.setdefault((t0 + dt.timedelta(minutes=15 * k)).hour, []).append(w[k])
+    assert hours
+    for h, ws in hours.items():
+        assert sum(x < 2.9 for x in ws) <= 1, (h, ws)
+
+
+def test_small_export_is_house_cover():
+    """a discharge whose planned export is below one grid step is D (cover the house, net zero), a real export stays X"""
+    ds, eta = 0.1, 0.922
+    step_kw = ds * eta / 0.25                      # 0.369 kW
+    bat = np.array([-2 * step_kw, -2 * step_kw, -2 * step_kw, -1 * step_kw])
+    house = np.array([0.61, 0.20, 0.0, 0.5])      # net0 = load without battery
+    o = dict(bat=bat, net=house + bat, soc_step=ds)
+    assert planner.battery_code(o, eta) == "DXXD"   # 0.13 kW export -> D; 0.54 kW -> X; no house load -> X; import -> D
+    assert planner.battery_code(dict(o, soc_step=None), eta) == "XXXD"   # without a step: old behaviour
+    assert planner.battery_code(dict(o, dis_steps_max=2), eta) == "XXXD"   # full discharge power: export intended
+    assert planner.battery_code(dict(o, dis_steps_max=8), eta) == "DXXD"
 
 
 def test_live_battery_first_quarter_limit():
@@ -484,7 +537,7 @@ def test_live_battery_first_quarter_limit():
     assert soc[1] >= soc[0] - 1e-9 and b["code"].split("|")[1][0] not in "DX"   # live 0 W discharge in the current quarter
     assert soc[1] - soc[2] > 0.05                                      # the next quarter discharges again (planning limit)
     d = np.diff(soc) / 0.25
-    assert d.max() <= 2.4 * 0.922 + 1e-6 and -d.min() <= 2.4 / 0.922 + 1e-6
+    assert d.max() <= 2.4 * 0.922 * 1.005 + 0.004 and -d.min() <= 2.4 / 0.922 * 1.005 + 0.004
     assert b["live_discharge_kw"] == 0.0 and b["discharge_kw"] == 2.4
     # live entity unavailable -> no first-quarter limit (backwards compatible)
     st["number.power"] = dict(s="unavailable", a=dict(unit_of_measurement="W"))
