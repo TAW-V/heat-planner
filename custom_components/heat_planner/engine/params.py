@@ -69,6 +69,7 @@ BAT_DISCHARGE_KW = "battery_discharge_kw"
 BAT_CHARGE_EFF = "battery_charge_eff"
 BAT_DISCHARGE_EFF = "battery_discharge_eff"
 BAT_WEAR = "battery_wear"              # currency per kWh discharged
+BAT_STANDBY = "battery_standby_kw"     # kW standby drain of the battery while it holds energy above its minimum charge
 BAT_MIN_SOC = "battery_min_soc"        # %
 BAT_MAX_SOC = "battery_max_soc"        # %
 BAT_EXPORT = "battery_export"          # battery may discharge to the grid
@@ -227,6 +228,7 @@ NUMBERS: dict[str, tuple[float, float, float]] = {
     BAT_CHARGE_EFF: (0.922, 0.5, 1.0),
     BAT_DISCHARGE_EFF: (0.922, 0.5, 1.0),
     BAT_WEAR: (0.035, 0.0, 1.0),
+    BAT_STANDBY: (0.02, 0.0, 1.0),
     BAT_MIN_SOC: (0.0, 0.0, 100.0),
     BAT_MAX_SOC: (100.0, 0.0, 100.0),
     DHW_POWER: (2.0, 0.1, 20.0),

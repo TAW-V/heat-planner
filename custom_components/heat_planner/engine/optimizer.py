@@ -3,7 +3,7 @@
 State: room temperature x (mass - room) grid (bilinear interpolation of the value function), block run-length
 (minimum block length) and, in joint mode, the battery state of charge on a ~0.1 kWh grid (step chosen so full charge/discharge power are whole steps).
 Decisions per slot: heating off / start / run (full-load heat output, no modulation) and battery charge/discharge.
-Objective: import cost - export revenue + battery wear + start cost + comfort penalty - terminal value of stored
+Objective: import cost - export revenue + battery wear + battery standby + start cost + comfort penalty - terminal value of stored
 heat and battery energy. The forward pass re-simulates the exact 3-state model with the value function; the
 backward pass is checkpointed to keep memory small.
 Post-check: the grid interpolation can misjudge heat stored long before it is needed, so the DP schedule is refined
@@ -37,7 +37,8 @@ def battery_options(p: dict) -> dict:
     cap = p[P.BAT_CAPACITY]
     out = dict(cap=cap, soc_min=cap * p[P.BAT_MIN_SOC] / 100, soc_max=cap * p[P.BAT_MAX_SOC] / 100,
                p_ch=p[P.BAT_CHARGE_KW], p_dis=p[P.BAT_DISCHARGE_KW], eta_c=p[P.BAT_CHARGE_EFF],
-               eta_d=p[P.BAT_DISCHARGE_EFF], wear=p[P.BAT_WEAR], export=p[P.BAT_EXPORT], ds=SOC_STEP)
+               eta_d=p[P.BAT_DISCHARGE_EFF], wear=p[P.BAT_WEAR], export=p[P.BAT_EXPORT], ds=SOC_STEP,
+               standby=p.get(P.BAT_STANDBY, 0.0))
     for key, live in (("p_ch0", p.get("_live_charge_kw")), ("p_dis0", p.get("_live_discharge_kw"))):
         if live is not None:
             out[key] = max(0.0, min(float(live), out[key[:-1]]))
@@ -152,12 +153,17 @@ def plan(p: dict, model: Model, inp: dict, x0, r0: int = 0, soc0: float = 0.0, b
         Jd0 = Jd if bat.get("p_dis0") is None else min(Jd, max_steps(bat["p_dis0"] * DT / bat["eta_d"], ds))
         first_off = (js > Jc0) | (js < -Jd0)
         sok = (socg >= bat["soc_min"] - 1e-9) & (socg <= bat["soc_max"] + 1e-9)
+        # standby drain while the battery holds energy above its minimum: valued at the import price of the slot
+        held = socg > bat["soc_min"] + 1e-6
+        stb_kw = max(0.0, float(bat.get("standby") or 0.0))
     else:
         ds = 1.0
         S = 1
         js = np.array([0])
         socg = np.zeros(1)
         sok = np.ones(1, bool)
+        held = np.zeros(1, bool)
+        stb_kw = 0.0
     INF = 1e9
     Cr, Cs = model.Cr, model.Cs
     tail = slice(max(0, N - 96), N)
@@ -197,6 +203,10 @@ def plan(p: dict, model: Model, inp: dict, x0, r0: int = 0, soc0: float = 0.0, b
     else:
         bk_all = np.zeros(1)
         tie = np.zeros(1)
+
+    def standby_cost(k):
+        """per battery state (start of slot k): cost of the standby drain"""
+        return np.where(held, stb_kw * DT * pr[k], 0.0)
 
     def slot_cost(k, pel):
         base = E[k] + dkw[k] + pel - PV[k]
@@ -242,6 +252,8 @@ def plan(p: dict, model: Model, inp: dict, x0, r0: int = 0, soc0: float = 0.0, b
                     src = Wa[..., :S + j, :]
                     dst = (Ellipsis, slice(-j, S), slice(None))
                 np.minimum(out[dst], src + c[jj], out=out[dst])
+            if stb_kw > 0:
+                out += standby_cost(k).astype(VT)[:, None]
             out[..., ~sok, :] = INF
             return out
 
@@ -278,7 +290,7 @@ def plan(p: dict, model: Model, inp: dict, x0, r0: int = 0, soc0: float = 0.0, b
     r = int(min(r0, L))
     si = int(np.clip(int(round((soc0 - socg[0]) / ds)), 0, S - 1)) if bat else 0
     out = dict(u=np.zeros(N, int), Qd=np.zeros(N), Pel=np.zeros(N), Tr=np.zeros(N + 1), Ts=np.zeros(N + 1), soc=np.zeros(N + 1),
-               bat=np.zeros(N), net=np.zeros(N), cost=np.zeros(N))
+               bat=np.zeros(N), net=np.zeros(N), cost=np.zeros(N), standby=np.zeros(N))
     out["Tr"][0], out["Ts"][0] = x[0], x[1]
     out["soc"][0] = socg[si] if bat else 0
     for c0 in range(0, N, C):
@@ -324,7 +336,9 @@ def plan(p: dict, model: Model, inp: dict, x0, r0: int = 0, soc0: float = 0.0, b
             if bat:
                 out["bat"][k] = (j * ds / bat["eta_c"] if j > 0 else j * ds * bat["eta_d"]) / DT
             out["net"][k] = E[k] + dkw[k] + pel - PV[k] + out["bat"][k]
-            out["cost"][k] = cc - (BAT_TIE if bat and j != 0 else 0.0)
+            if bat and stb_kw > 0:
+                out["standby"][k] = float(standby_cost(k)[si])
+            out["cost"][k] = cc - (BAT_TIE if bat and j != 0 else 0.0) + out["standby"][k]
             x = xn
             r = rn
             si = si + j
@@ -334,7 +348,7 @@ def plan(p: dict, model: Model, inp: dict, x0, r0: int = 0, soc0: float = 0.0, b
                dis_steps_max=int(Jd) if bat else None)
     ctx = dict(N=N, L=L, r0=int(min(r0, L)), fon=fon, peak=peak, Q=Q, Pel_run=Pel_run, ramp=ramp, E=E, PV=PV, dkw=dkw, pr=pr, f=f,
                floor=floor, floor_end=floor_end, base=base_floor, ceil=ceil, hard=hard, tr_lo=tr_lo, tr_hi=tr_hi, pen_soft=pen_soft, pen_hard=pen_hard,
-               start_cost=float(p[P.START_COST]), vh=vh, Cr=Cr, Cs=Cs, To=To, bat=bat,
+               start_cost=float(p[P.START_COST]), vh=vh, Cr=Cr, Cs=Cs, To=To, bat=bat, standby=out["standby"].copy(),
                Qf=Qf, Pel_full=Qf / cop(p, To, Qf))
     out["_ctx"] = ctx      # for later exact evaluations of the final schedule (planner.dhw_to_heat_edges)
     try:
@@ -372,6 +386,7 @@ def _exact(model: Model, x0, ctx: dict):
     fl, base, ceil, hard = ctx["floor"], ctx["base"], ctx["ceil"], ctx["hard"]
     ps, ph = ctx["pen_soft"], ctx["pen_hard"]
     wear = (bat["wear"] * np.where(bk < 0, -bk * DT, 0.0)) if bat else np.zeros(N)
+    wear = wear + np.asarray(ctx.get("standby", np.zeros(N)), float)   # battery schedule is fixed: so is its standby cost
 
     def valid(u) -> bool:
         if np.any(fon & (u == 0)) or np.any(peak & ~fon & (u == 1)):

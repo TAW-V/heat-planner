@@ -505,6 +505,24 @@ def test_small_export_is_house_cover():
     assert planner.battery_code(dict(o, dis_steps_max=8), eta) == "DXXD"
 
 
+def test_battery_standby_makes_holding_energy_cost():
+    """battery_standby_kw (default 0.02) is a cost in every quarter the battery holds energy above its minimum"""
+    assert P.normalise({})[P.BAT_STANDBY] == 0.02
+    raw = synthetic_raw()
+    base = dict(OPTIONS, **{P.PLAN_BATTERY: True, P.BAT_CHARGE_KW: 3.0, P.BAT_DISCHARGE_KW: 3.0, P.BAT_CAPACITY: 7.3, P.BAT_MIN_SOC: 2.0})
+    r0 = planner.run(raw, dict(base, **{P.BAT_STANDBY: 0.0}))
+    r1 = planner.run(raw, dict(base, **{P.BAT_STANDBY: 0.3}))
+    lo = 7.3 * 0.02 + 1e-3
+
+    def held(r):
+        return sum(s > lo for s in r["battery"]["soc"][:-1])
+
+    assert r0["cost_breakdown"]["battery_standby"] == 0
+    assert r1["cost_breakdown"]["battery_standby"] > 0
+    assert held(r1) < held(r0)                                   # an expensive standby: hold energy for fewer quarters
+    assert r1["battery_benefit"]["known_prices"] < r0["battery_benefit"]["known_prices"]   # standby counts in the benefit
+
+
 def test_live_battery_first_quarter_limit():
     """planning limits from settings (input_number in W) for all quarters, the live (BMS) limit only for the current quarter"""
     tz = ZoneInfo(TZ)

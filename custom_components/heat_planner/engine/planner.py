@@ -835,9 +835,10 @@ def run(raw: dict, options: dict, lang: str = "en", previous: dict | None = None
     n4 = o["net"][:nk]
     c1, c2, c3, c4 = (elec_cost(n, pr_, fd_) for n in (n1, n2, n3, n4))
     wear_ = float(bat["wear"]) * float(np.maximum(-o["bat"][:nk], 0).sum() * DT) if bat else 0.0
+    stb_ = np.asarray(o.get("standby", np.zeros(len(o["net"]))), float)
     res["cost_breakdown"] = dict(
         house=round(c1, 2), heat_pump=round(c2 - c1, 2), solar=round(c3 - c2, 2), battery=round(c4 - c3, 2),
-        battery_wear=round(wear_, 2), total=round(c4, 2),
+        battery_wear=round(wear_, 2), battery_standby=round(float(stb_[:nk].sum()), 2), total=round(c4, 2),
         solar_self_kwh=round(float(np.minimum(PV_, np.maximum(n2, 0)).sum() * DT), 1),
         solar_export_kwh=round(float(np.maximum(PV_ - np.maximum(n2, 0), 0).sum() * DT), 1))
     imp = np.maximum(n4, 0) * DT
@@ -880,7 +881,7 @@ def run(raw: dict, options: dict, lang: str = "en", previous: dict | None = None
             if hb and bl2 and bl2[0][0] == t0 and hb[0] < t0:
                 bl2[0] = (hb[0], bl2[0][1])
             alt = [[_iso(a2, tz), (b2 - a2) / 3600] for a2, b2 in bl2]
-            # expected battery benefit: electricity cost without battery - with battery (incl. wear), corrected for the
+            # expected battery benefit: electricity cost without battery - with battery (incl. wear and standby), corrected for the
             # change in stored energy (start and end valued at the optimiser's terminal value per kWh) and for the
             # difference in stored heat at the end (heating may shift between the two plans)
             pr_all, fd_all = np.asarray(inp["price"], float), np.asarray(inp["feed"], float)
@@ -888,7 +889,8 @@ def run(raw: dict, options: dict, lang: str = "en", previous: dict | None = None
             vh_ = float(o.get("vh", 0.0))
 
             def _benefit(n):
-                c_b = elec_cost(o["net"][:n], pr_all[:n], fd_all[:n]) + float(bat["wear"]) * float(np.maximum(-o["bat"][:n], 0).sum() * DT)
+                c_b = (elec_cost(o["net"][:n], pr_all[:n], fd_all[:n]) + float(bat["wear"]) * float(np.maximum(-o["bat"][:n], 0).sum() * DT)
+                       + float(stb_[:n].sum()))
                 c_n = elec_cost(o2["net"][:n], pr_all[:n], fd_all[:n])
                 d_soc = float(o["soc"][n]) - float(o["soc"][0])
                 d_heat = vh_ * (model.Cr * (float(o["Tr"][n]) - float(o2["Tr"][n])) + model.Cs * (float(o["Ts"][n]) - float(o2["Ts"][n])))

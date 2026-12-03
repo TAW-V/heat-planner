@@ -101,9 +101,12 @@ are correlated; fix the internal gains from your electricity data and fit the re
 
 ### Optimisation
 
-- Objective: import cost minus export revenue, plus battery wear, plus a cost per heating start, plus comfort
+- Objective: import cost minus export revenue, plus battery wear, plus battery standby, plus a cost per heating start, plus comfort
   penalties (below the minimum, above the maximum, much higher below the hard minimum), minus a terminal value
   for heat stored in the house and energy stored in the battery at the end of the horizon.
+- Battery standby (`battery_standby_kw`, default 0.02 kW): many batteries use a little power themselves while they
+  hold energy above their minimum charge. Every quarter in which the planned charge is above the minimum costs this
+  power at the import price of that quarter, so holding energy for a small price difference is not free (0 = off).
 - Comfort penalties are soft costs per K per 15-minute slot: `comfort_penalty` (default 20) below the minimum or
   above the maximum (10x below the hard minimum) and `margin_penalty` (default 2) inside the safety margin
   (4x at the end of the horizon). A higher margin penalty makes the planner heat earlier and safer, a lower one
@@ -306,7 +309,7 @@ Units are taken from the entities (`W`/`kW`, `Wh`/`kWh`, `ct/kWh`/`EUR/kWh`, `°
 Attributes include `blocks`, `blocks_tail` (provisional, beyond the known prices), `next_block_start`,
 `tr` / `ts` / `tr_tail` / `ts_tail` (predicted room / mass temperature per quarter), `floor` / `floor_tail` (comfort minimum per quarter, for the room temperature at the end of the quarter, i.e. `tr[k + 1]`; the night minimum in the night hours), `heat_kw` / `dhw_heat_kw` / `solar_gain_kw` (+ `_tail`: planned space heat, planned hot-water heat and expected solar heat, thermal kW per quarter), `tr_min`, `tr_max`, `tr_next_block`,
 `tr_min_until_next_block`, `heat_kwh`, `elec_kwh`, `cost`, `energy` (house, heat pump, hot water, solar, import,
-export, average prices), `cost_breakdown` (house, heat pump, solar, battery, wear, total), `blocks_without_battery`, `battery_benefit` (expected saving of the plan with battery vs. the same plan without battery: cost difference incl. wear, corrected for the change in stored energy and stored heat; `known_prices`, `horizon`, `per_day`),
+export, average prices), `cost_breakdown` (house, heat pump, solar, battery, wear, standby, total), `blocks_without_battery`, `battery_benefit` (expected saving of the plan with battery vs. the same plan without battery: cost difference incl. wear and standby, corrected for the change in stored energy and stored heat; `known_prices`, `horizon`, `per_day`),
 `net_metering`, `net_metering_fee`, `price_forecast` (entity, slots used, learned fixed part), `running_block`
 (start and end of a block that already started, else null), `today`, `horizon_end`, `created`,
 `runtime_s`, `error`.
@@ -328,7 +331,7 @@ from now until midnight) and `total` (the sum), plus `tomorrow` (plan for the ne
 `tomorrow_known_share` = share of quarters with known prices). Each part has the real meter flows (`import_kwh`,
 `import_cost`, `export_kwh`, `export_revenue`, `net`, average prices) and an attribution that adds up to `net`:
 `house` (without hot water), `boiler` (hot water), `heating`, `solar_self` (saving from self-use), `solar_export`
-(export revenue of the surplus), `battery`, `total`, with the matching kWh and `battery_wear` (not in the total).
+(export revenue of the surplus), `battery`, `total`, with the matching kWh and `battery_wear` (not in the total). The plan's `cost_breakdown` also has `battery_standby` (not in the total).
 Positive = cost, negative = revenue or saving. In `realised` the house is the remainder behind the meter, hot water is
 the heat pump electricity while space heating is off (needs the heating-active entity), and the battery energy comes
 from the battery energy counters when both are configured and have statistics today, otherwise from its level

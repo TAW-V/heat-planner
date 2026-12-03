@@ -310,6 +310,7 @@
           "battery_charge_eff": "Charge efficiency",
           "battery_discharge_eff": "Discharge efficiency",
           "battery_wear": "Wear cost",
+          "battery_standby_kw": "Standby use",
           "battery_min_soc_entities": "Minimum charge entities (optional)",
           "battery_min_soc": "Minimum charge",
           "battery_max_soc_entity": "Maximum charge entity (optional)",
@@ -333,6 +334,7 @@
           "battery_live_discharge_power_entity": "Momentary allowed discharge power (W or kW), e.g. the battery management system's limit that drops to 0 when the battery is empty. Only the current quarter is limited to the lower of this value and the planning limit; later quarters use the planning limit.",
           "battery_live_discharge_power_attribute": "Leave empty to use the entity state, e.g. max_discharge_power.",
           "battery_wear": "Per discharged kWh.",
+          "battery_standby_kw": "Power the battery uses itself while it holds energy above its minimum charge (kW). Valued at the import price, so holding energy is not free.",
           "battery_export": "Allow discharging to the grid."
         }
       },

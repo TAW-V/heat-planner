@@ -310,6 +310,7 @@
           "battery_charge_eff": "Laadrendement",
           "battery_discharge_eff": "Ontlaadrendement",
           "battery_wear": "Slijtagekosten",
+          "battery_standby_kw": "Standbyverbruik",
           "battery_min_soc_entities": "Entiteiten minimale lading (optioneel)",
           "battery_min_soc": "Minimale lading",
           "battery_max_soc_entity": "Entiteit maximale lading (optioneel)",
@@ -333,6 +334,7 @@
           "battery_live_discharge_power_entity": "Momenteel toegestaan ontlaadvermogen (W of kW), bijv. de grens van het batterijbeheersysteem die naar 0 gaat als de batterij leeg is. Alleen het huidige kwartier wordt begrensd op de laagste van deze waarde en de planningsgrens; latere kwartieren gebruiken de planningsgrens.",
           "battery_live_discharge_power_attribute": "Leeg laten om de status van de entiteit te gebruiken, bijv. max_discharge_power.",
           "battery_wear": "Per ontladen kWh.",
+          "battery_standby_kw": "Vermogen dat de batterij zelf gebruikt zolang hij energie boven de minimumlading vasthoudt (kW). Gewaardeerd tegen de inkoopprijs, zodat energie vasthouden niet gratis is.",
           "battery_export": "Ontladen naar het net toestaan."
         }
       },
