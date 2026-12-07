@@ -55,7 +55,7 @@ ENTITY_FIELDS: dict[str, tuple[list[str], str | None, bool, bool]] = {
 NUMBER_UI: dict[str, tuple[str | None, float | str]] = {
     P.MIN_TEMP: ("°C", 0.1), P.MAX_TEMP: ("°C", 0.1), P.HARD_MIN_TEMP: ("°C", 0.1), P.NIGHT_MIN_TEMP: ("°C", 0.1),
     P.NIGHT_START_HOUR: ("h", 1), P.NIGHT_END_HOUR: ("h", 1), P.MIN_BLOCK_HOURS: ("h", 0.25),
-    P.START_COST: (None, 0.01), P.SAFETY_MARGIN: ("K", 0.1), P.MARGIN_PENALTY: (None, 0.1), P.COMFORT_PENALTY: (None, 0.5), P.TAIL_HOURS: ("h", 1), P.UPDATE_MINUTES: ("min", 1), P.PLAN_LOG_DAYS: ("d", 1),
+    P.START_COST: (None, 0.01), P.SAFETY_MARGIN: ("K", 0.1), P.MARGIN_PENALTY: (None, "any"), P.COMFORT_PENALTY: (None, "any"), P.TAIL_HOURS: ("h", 1), P.UPDATE_MINUTES: ("min", 1), P.PLAN_LOG_DAYS: ("d", 1),
     P.HEAT_LOSS: ("W/K", "any"), P.GROUND_LOSS: ("W/K", "any"), P.GROUND_TEMP: ("°C", "any"), P.AIR_CAPACITY: ("kWh/K", "any"),
     P.MASS_CAPACITY: ("kWh/K", "any"), P.COUPLING: ("W/K", "any"), P.GAIN_FRACTION: (None, "any"), P.GAIN_FIXED: ("kWh/d", "any"),
     P.SOLAR_GAIN: (None, "any"), P.SOLAR_TO_MASS: (None, "any"),
