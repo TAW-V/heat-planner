@@ -52,6 +52,17 @@ def battery_options(p: dict) -> dict:
     return out
 
 
+def with_floor(bat: dict, floor_kwh: float) -> dict:
+    """battery options with the planning minimum raised to floor_kwh (battery reserve): the optimiser may not discharge below
+    it in any slot. The floor is clipped to [soc_min, soc_max] and becomes an exact grid level (soc_grid anchors the minimum),
+    so a current charge equal to the floor maps onto it exactly and staying there is always feasible. The standby drain
+    keeps counting from the device minimum (soc_hold)."""
+    out = dict(bat)
+    out.setdefault("soc_hold", bat["soc_min"])
+    out["soc_min"] = min(max(float(floor_kwh), bat["soc_min"]), bat["soc_max"])
+    return out
+
+
 def band_penalty(bat: dict, soc) -> np.ndarray:
     """battery-health preference per state (currency per slot): rate x %-points outside [band_low, band_high], at most band_max
     per hour. Not money: it only steers the optimiser. plan() further limits it per slot to BAND_STANDBY_SHARE x the standby
@@ -175,8 +186,14 @@ def plan(p: dict, model: Model, inp: dict, x0, r0: int = 0, soc0: float = 0.0, b
         Jd0 = Jd if bat.get("p_dis0") is None else min(Jd, max_steps(bat["p_dis0"] * DT / bat["eta_d"], ds))
         first_off = (js > Jc0) | (js < -Jd0)
         sok = (socg >= bat["soc_min"] - 1e-9) & (socg <= bat["soc_max"] + 1e-9)
-        # standby drain while the battery holds energy above its minimum: valued at the import price of the slot
-        held = socg > bat["soc_min"] + 1e-6
+        # allowed range as grid indices. A charge outside it (only possible at the start, e.g. a minimum raised by a live
+        # entity) may stay where it is: transitions may not discharge below kmin or charge above kmax, but staying or
+        # moving back towards the range is allowed, so the plan stays feasible and never has to grid-charge up to the minimum
+        kmin, kmax = int(np.flatnonzero(sok)[0]), int(np.flatnonzero(sok)[-1])
+        # standby drain while the battery holds energy above its minimum: valued at the import price of the slot. With a
+        # raised planning minimum (battery reserve, see with_floor) the drain still counts from the device minimum
+        # (soc_hold): holding the reserve is not free, it is only unavoidable
+        held = socg > bat.get("soc_hold", bat["soc_min"]) + 1e-6
         stb_kw = max(0.0, float(bat.get("standby") or 0.0))
         band = band_penalty(bat, socg)                      # battery-health preference per state and slot (not money)
         # ... at most half the standby cost of the slot and only in the first BAND_HOURS (bounded total per plan)
@@ -188,6 +205,7 @@ def plan(p: dict, model: Model, inp: dict, x0, r0: int = 0, soc0: float = 0.0, b
         js = np.array([0])
         socg = np.zeros(1)
         sok = np.ones(1, bool)
+        kmin = kmax = 0
         held = np.zeros(1, bool)
         stb_kw = 0.0
         band = np.zeros(1)
@@ -282,18 +300,26 @@ def plan(p: dict, model: Model, inp: dict, x0, r0: int = 0, soc0: float = 0.0, b
             for jj, j in enumerate(js):
                 if c[jj] >= INF:
                     continue
-                if j >= 0:
-                    src = Wa[..., j:, :]
-                    dst = (Ellipsis, slice(0, S - j), slice(None))
+                if j > 0:                                     # current state s -> s + j <= kmax
+                    hi_s = min(S - j, kmax - j + 1)
+                    if hi_s <= 0:
+                        continue
+                    src = Wa[..., j:j + hi_s, :]
+                    dst = (Ellipsis, slice(0, hi_s), slice(None))
+                elif j < 0:                                   # current state s -> s + j >= kmin
+                    lo_s = max(-j, kmin - j)
+                    if lo_s >= S:
+                        continue
+                    src = Wa[..., lo_s + j:S + j, :]
+                    dst = (Ellipsis, slice(lo_s, S), slice(None))
                 else:
-                    src = Wa[..., :S + j, :]
-                    dst = (Ellipsis, slice(-j, S), slice(None))
+                    src = Wa
+                    dst = (Ellipsis, slice(None), slice(None))
                 np.minimum(out[dst], src + c[jj], out=out[dst])
             if stb_kw > 0:
                 out += standby_cost(k).astype(VT)[:, None]
             if state_extra and band_lim[k] > 0:
                 out += np.minimum(band, band_lim[k]).astype(VT)[:, None]
-            out[..., ~sok, :] = INF
             return out
 
         V = np.full((R, S, NT), INF, VT)
@@ -361,7 +387,7 @@ def plan(p: dict, model: Model, inp: dict, x0, r0: int = 0, soc0: float = 0.0, b
                 pn = pen(k, np.array([xn[0]]))[0] + (p[P.START_COST] if a == "start" else 0)
                 for jj, j in enumerate(js):
                     sn = si + j
-                    if not (0 <= sn < S) or not sok[sn] or c[jj] >= INF:
+                    if not (0 <= sn < S) or (j > 0 and sn > kmax) or (j < 0 and sn < kmin) or c[jj] >= INF:
                         continue
                     v = sum(w[i][0] * Vn[rn, sn, idx[i][0]] for i in range(4)) + c[jj] + pn
                     if v < best[0]:

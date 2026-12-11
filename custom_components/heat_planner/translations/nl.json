@@ -316,6 +316,8 @@
           "battery_band_high": "Voorkeursbereik lading, bovengrens",
           "battery_band_penalty": "Strafkost buiten het bereik",
           "battery_band_penalty_max": "Maximale strafkost buiten het bereik",
+          "battery_reserve_soc": "Reservelading",
+          "battery_reserve_hours": "Reservevenster",
           "battery_min_soc_entities": "Entiteiten minimale lading (optioneel)",
           "battery_min_soc": "Minimale lading",
           "battery_max_soc_entity": "Entiteit maximale lading (optioneel)",
@@ -345,6 +347,8 @@
           "battery_band_high": "Batterijgezondheid: bovengrens van het voorkeursbereik (%).",
           "battery_band_penalty": "Per uur per procentpunt buiten het bereik; alleen de komende 36 uur van het plan tellen mee. Stuurt alleen het plan; telt niet mee als kosten. Werkt niet als het standbyverbruik 0 is. 0 = uit.",
           "battery_band_penalty_max": "Maximum per uur. Het plan beperkt de strafkost daarnaast tot de helft van de standbykosten per uur, zodat het bereik hooguit een paar cent echte winst per plan kan wegdrukken: de batterij wordt nooit uit het net geladen alleen om het bereik te halen en opgeslagen energie wordt na een prijsdaling nog steeds gebruikt of verkocht.",
+          "battery_reserve_soc": "Als het plan binnen het reservevenster geen lading heeft (uit het net of zon, minstens 0,5 kWh), wordt de batterij niet onder deze lading ontladen (%). Zit hij er al onder, dan houdt hij wat hij heeft (niet ontladen, niet uit het net bijladen om de reserve te halen). Met een geplande lading binnen het venster wordt het hele bereik gebruikt. 0 = uit.",
+          "battery_reserve_hours": "Uren vanaf nu waarin een geplande lading de reserve vrijgeeft.",
           "battery_export": "Ontladen naar het net toestaan."
         }
       },

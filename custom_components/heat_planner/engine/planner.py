@@ -18,7 +18,7 @@ from . import params as P
 from . import profile as HP
 from .dhw import plan_dhw, schedule_dhw
 from .model import DT, Model, cop, dhw_charge, dhw_cop, heat_output
-from .optimizer import _exact, battery_options, blocks, elec_cost, plan
+from .optimizer import _exact, battery_options, blocks, elec_cost, plan, with_floor
 
 _LOGGER = logging.getLogger(__name__)
 STEP = I.STEP
@@ -34,6 +34,8 @@ STATE_MAX_D = 3.0                # kW, |unmeasured gains|
 STATE_TS_TR = (-3.0, 8.0)        # K, building mass minus room air
 STATE_MAX_ROOM_DEV = 0.5         # K, |estimated - measured room temperature|
 STATE_RESET_HOURS = 12           # h of history for the second attempt
+RESERVE_MIN_CHARGE_KWH = 0.5     # kWh stored (grid or solar) within the reserve window that counts as a planned charge
+RESERVE_KEEP_RELEASED_KWH = 0.3  # hysteresis: once released by a planned charge, it stays released while >= this is planned
 # options echoed in the plan sensor (so dashboards can show the active settings)
 SETTINGS_SHOWN = (P.MIN_TEMP, P.MAX_TEMP, P.HARD_MIN_TEMP, P.NIGHT_MIN_TEMP, P.NIGHT_START_HOUR, P.NIGHT_END_HOUR, P.SAFETY_MARGIN, P.MARGIN_PENALTY, P.COMFORT_PENALTY,
                   P.MIN_BLOCK_HOURS, P.START_COST, P.TAIL_HOURS, P.AVOID_PEAKS, P.PLAN_BATTERY, P.DHW_MODE, P.HEAT_LOSS, P.MASS_CAPACITY,
@@ -696,6 +698,74 @@ def dhw_to_heat_edges(p: dict, model: Model, x0, inp: dict, o: dict, dres: dict,
     return moved
 
 
+def battery_reserve(p: dict, bat: dict, soc0: float, o: dict, t0: float, now: float, lang: str = "en",
+                    prev_reason: str | None = None) -> tuple[float | None, dict]:
+    """battery reserve (battery_reserve_soc, battery_reserve_hours): when the normal plan `o` stores less than
+    RESERVE_MIN_CHARGE_KWH (from the grid or solar) within the window from now, the battery may not be discharged below
+    the reserve. Returns (planning minimum in kWh for a second optimiser run, or None = keep the normal plan; info).
+    The minimum is max(soc_min, min(reserve, current charge)): below the reserve the battery simply holds what it has (no
+    discharge at all, no grid charging to reach the reserve). It is None when the rule is off, a charge is planned in the
+    window, the minimum or the current charge is already at or above that level, or the normal plan stays above it anyway.
+    prev_reason = reason of the previous run: after 'charge_planned' the release holds while at least
+    RESERVE_KEEP_RELEASED_KWH is planned (hysteresis against forecast noise around the threshold).
+    info: applied, reason (off | charge_planned | at_minimum | covered_by_minimum | no_charge_planned), stop_soc (% the
+    battery should not be discharged below while applied, for an executor), floor (planning minimum %), charge_kwh, ..."""
+    pct, hours = float(p[P.BAT_RESERVE]), float(p[P.BAT_RESERVE_HOURS])
+    T = _T[lang if lang in _T else "en"]
+    info = dict(applied=False, reason="off", reserve_pct=round(pct, 1), hours=round(hours, 1), stop_soc=None, floor=None,
+                charge_kwh=None, replanned=False, given_up=None, runtime_s=None, note=None)
+    if pct <= 0 or bat["cap"] <= 0:
+        return None, info
+    soc = np.asarray(o["soc"], float)
+    n = int(min(len(soc) - 1, max(0, math.ceil((now + hours * 3600 - t0) / STEP - 1e-9))))
+    charged = float(np.maximum(np.diff(soc[:n + 1]), 0.0).sum()) if n > 0 else 0.0
+    info["charge_kwh"] = round(charged, 2)
+    hh = _num(round(hours, 1), lang)
+    need = RESERVE_KEEP_RELEASED_KWH if prev_reason == "charge_planned" else RESERVE_MIN_CHARGE_KWH
+    if charged >= need - 1e-9:
+        info.update(reason="charge_planned", note=T["res_charge"].format(h=hh))
+        return None, info
+    cap, lo = bat["cap"], bat["soc_min"]
+    res = min(cap * pct / 100, bat["soc_max"])
+    if res <= lo + 1e-6:                 # the (live) minimum charge already keeps the reserve
+        info.update(applied=True, reason="covered_by_minimum", stop_soc=round(lo / cap * 100, 1), floor=round(lo / cap * 100, 1),
+                    note=T["res_hold"].format(h=hh, f=_num(round(lo / cap * 100, 1), lang)))
+        return None, info
+    if soc0 <= lo + 1e-6:
+        info["reason"] = "at_minimum"    # nothing above the minimum to hold
+        return None, info
+    floor = min(res, soc0)
+    info.update(applied=True, reason="no_charge_planned", stop_soc=round(floor / cap * 100, 1), floor=round(floor / cap * 100, 1),
+                note=T["res_hold"].format(h=hh, f=_num(round(floor / cap * 100, 1), lang)))
+    if soc[1:].size == 0 or float(soc[1:].min()) >= min(floor, float(soc[0])) - 1e-6:
+        return None, info               # the normal plan does not discharge below the reserve: nothing to recompute
+    return floor, info
+
+
+def apply_reserve(p: dict, model: Model, inp: dict, x0, bat: dict, soc0: float, o: dict, t0: float, now: float,
+                  lang: str = "en", r0: int = 0, force=None, prev_reason: str | None = None) -> tuple[dict, dict]:
+    """battery reserve on top of the normal plan `o`: (plan to use, info). A second optimiser run with the raised minimum
+    only when battery_reserve says so; otherwise `o` itself is returned. given_up = money of the reserve plan minus the
+    normal plan over the horizon (costs incl. wear and standby, minus the value of energy and heat stored at the end;
+    comfort penalties and optimiser preferences left out; before hot-water charges move to the heating edges)."""
+    floor, info = battery_reserve(p, bat, soc0, o, t0, now, lang, prev_reason)
+    if floor is None:
+        return o, info
+    tr_ = time.time()
+    o_r = plan(p, model, inp, x0, r0=r0, battery=with_floor(bat, floor), soc0=soc0, force=force)
+    info.update(replanned=True, runtime_s=round(time.time() - tr_, 2),
+                given_up=round(_plan_value(o_r, model) - _plan_value(o, model), 3))
+    return o_r, info
+
+
+def _plan_value(o: dict, model: Model) -> float:
+    """money of a plan over the horizon (costs incl. wear and standby, minus the terminal value of the stored energy and
+    heat): used to report what the battery reserve gives up"""
+    vb, vh = float(o.get("vb", 0.0)), float(o.get("vh", 0.0))
+    return (float(np.sum(o["cost"])) - vb * float(o["soc"][-1])
+            - vh * (model.Cr * float(o["Tr"][-1]) + model.Cs * float(o["Ts"][-1])))
+
+
 def heating_now(raw: dict, p: dict) -> tuple[bool | None, str | None]:
     """(is the heat pump space heating right now, source) from the signal the history uses: heating_active_entity
     (> 0 or on; e.g. the desired flow temperature), else heat_output_entity (> HEAT_ON_KW; unit as in the history).
@@ -855,6 +925,10 @@ def run(raw: dict, options: dict, lang: str = "en", previous: dict | None = None
     force, r0 = forced_slots(hb, t0, N, p[P.MIN_BLOCK_HOURS])
     tt = time.time()
     o = plan(p, model, inp, x0, r0=r0, battery=bat, soc0=soc0, force=force)
+    reserve = None
+    if bat is not None:
+        prev_res = (((previous or {}).get("battery") or {}).get("reserve") or {}).get("reason")
+        o, reserve = apply_reserve(p, model, inp, x0, bat, soc0, o, t0, now, lang, r0=r0, force=force, prev_reason=prev_res)
     moved = []
     if dres is not None and p[P.DHW_AT_HEAT_EDGES]:
         try:
@@ -988,6 +1062,10 @@ def run(raw: dict, options: dict, lang: str = "en", previous: dict | None = None
                               min_margin=round(p[P.BAT_MIN_MARGIN], 4), soc_band=[round(p[P.BAT_BAND_LOW], 1), round(p[P.BAT_BAND_HIGH], 1)],
                               soc_band_penalty=round(float(np.sum(o.get("band", 0.0))), 3),
                               min_margin_total=round(float(np.sum(o.get("hurdle", 0.0))), 3),
+                              # battery reserve: no discharge below reserve_stop_soc % while no charge is planned within
+                              # `reserve.hours` (reason: off, charge_planned, at_minimum, covered_by_minimum, no_charge_planned)
+                              reserve_applied=bool(reserve and reserve["applied"]),
+                              reserve_stop_soc=(reserve or {}).get("stop_soc"), reserve=reserve,
                               prices=[round(float(v), 4) for v in inp["price"][:nk]],
                               feed_in_prices=[round(float(v), 4) for v in inp["feed"][:nk]],
                               # tentative plan after horizon_end (expected prices): slot i starts at horizon_end + i x 15 min,
@@ -1071,10 +1149,12 @@ def _legionella_attr(leg: dict | None, dres: dict | None, p: dict, tz: ZoneInfo)
 _T = {
     "en": dict(charge="Charge", discharge="Discharge", solar="solar", grid="grid", house="house", export="export",
                nothing="nothing planned", off="off", none="no charge planned", provisional="provisional", running="running",
-               legionella="legionella", hot="hot"),
+               legionella="legionella", hot="hot", res_charge="charge planned within {h} h: reserve released",
+               res_hold="no charge planned within {h} h: holds {f} %"),
     "nl": dict(charge="Laden", discharge="Ontladen", solar="zon", grid="net", house="huis", export="export",
                nothing="niets gepland", off="uit", none="geen lading gepland", provisional="voorlopig", running="loopt",
-               legionella="legionella", hot="heet"),
+               legionella="legionella", hot="heet", res_charge="lading gepland binnen {h} u: reserve vrij",
+               res_hold="geen lading gepland binnen {h} u: houdt {f} %"),
 }
 _SRC = {"C": "solar", "F": "grid", "D": "house", "X": "export"}
 

@@ -509,7 +509,8 @@ def test_battery_standby_makes_holding_energy_cost():
     """battery_standby_kw (default 0.02) is a cost in every quarter the battery holds energy above its minimum"""
     assert P.normalise({})[P.BAT_STANDBY] == 0.02
     raw = synthetic_raw()
-    base = dict(OPTIONS, **{P.PLAN_BATTERY: True, P.BAT_CHARGE_KW: 3.0, P.BAT_DISCHARGE_KW: 3.0, P.BAT_CAPACITY: 7.3, P.BAT_MIN_SOC: 2.0})
+    base = dict(OPTIONS, **{P.PLAN_BATTERY: True, P.BAT_CHARGE_KW: 3.0, P.BAT_DISCHARGE_KW: 3.0, P.BAT_CAPACITY: 7.3, P.BAT_MIN_SOC: 2.0,
+                            P.BAT_RESERVE: 0})
     r0 = planner.run(raw, dict(base, **{P.BAT_STANDBY: 0.0}))
     r1 = planner.run(raw, dict(base, **{P.BAT_STANDBY: 0.3}))
     lo = 7.3 * 0.02 + 1e-3
@@ -1257,6 +1258,148 @@ def test_restored_running_charge_needs_raised_setpoint():
     assert r["running_block"] is not None and r["restored_plan"]["heating_block"][2] == "kept"
     r, now = run(39.0, 40.0, heat=[[now - 1200 - 900, t0 + 3 * 3600]])
     assert r["running_block"] is None
+
+
+def _reserve_case(prices, soc0, pv=None, feed=None, prev_reason=None, **opts):
+    """battery-only case as in _battery_only, followed by the battery reserve rule of planner.run (t0 = now = 0):
+    returns (normal plan, plan used, reserve info)"""
+    from heat_planner.engine import optimizer as O
+    from heat_planner.engine.model import Model
+    base = {P.PLAN_BATTERY: True, P.BAT_CAPACITY: 7.0, P.BAT_CHARGE_KW: 3.0, P.BAT_DISCHARGE_KW: 3.0, P.BAT_MIN_SOC: 2.0}
+    p = P.normalise(dict(base, **opts))
+    pr = np.asarray(prices, float)
+    n = len(pr)
+    inp = dict(To=np.full(n, 5.0), PV=np.zeros(n) if pv is None else np.asarray(pv, float), E=np.full(n, 0.5), price=pr,
+               feed=pr - 0.025 if feed is None else np.asarray(feed, float), peak=np.ones(n, bool), dhw=np.ones(n, bool),
+               dhw_kw=np.zeros(n), hours=np.arange(n) * 0.25)
+    model, bat = Model(p), O.battery_options(p)
+    o = O.plan(p, model, inp, [20.0, 20.5, 0.0], battery=bat, soc0=soc0)
+    o2, info = planner.apply_reserve(p, model, inp, [20.0, 20.5, 0.0], bat, soc0, o, 0.0, 0.0, "en", prev_reason=prev_reason)
+    return o, o2, info
+
+
+def test_reserve_holds_without_planned_charge():
+    """battery_reserve_soc (default 30 %) / battery_reserve_hours (default 36 h): no charge planned within 36 h -> the battery
+    is used down to the reserve and then holds; energy above the reserve is used as before"""
+    d = P.normalise({})
+    assert (d[P.BAT_RESERVE], d[P.BAT_RESERVE_HOURS]) == (30.0, 36.0)
+    prices = np.r_[np.full(16, 0.40), 0.30 + 0.002 * np.random.default_rng(4).standard_normal(176)]
+    o0, o, info = _reserve_case(prices, 4.2)
+    assert o0["soc"].min() < 0.5 and np.diff(o0["soc"]).max() < 1e-9      # normal plan: empties the battery, never charges
+    assert info["applied"] and info["replanned"] and info["reason"] == "no_charge_planned" and info["floor"] == 30.0
+    assert info["stop_soc"] == 30.0
+    assert o["soc"].min() >= 2.1 - 1e-9                                   # holds 30 % for the whole horizon
+    assert o["soc"][16] <= 2.1 + 0.15                                     # and used the energy above it in the expensive hours
+    assert info["given_up"] > 0 and info["runtime_s"] is not None
+    assert np.diff(o["soc"]).max() < 1e-9                                 # no charging
+
+
+def test_reserve_released_by_planned_charge():
+    """a charge planned within the window keeps the normal plan (the battery may go below the reserve); with a window that
+    ends before the charge the reserve applies"""
+    prices = np.r_[np.full(16, 0.42), np.full(24, 0.30), np.full(12, 0.10), np.full(16, 0.42), np.full(124, 0.30)]
+    o0, o, info = _reserve_case(prices, 4.2)
+    assert o is o0 and info["reason"] == "charge_planned" and not info["applied"] and info["charge_kwh"] >= 0.5
+    assert o0["soc"][:41].min() < 1.0                                     # below the reserve before the cheap charge
+    o0, o, info = _reserve_case(prices, 4.2, **{P.BAT_RESERVE_HOURS: 6})  # charge at 10 h, window 6 h
+    assert info["applied"] and o["soc"].min() >= 2.1 - 1e-9
+
+
+def test_reserve_below_reserve_no_discharge_no_grid_charge():
+    """below the reserve: no discharging at all and no grid charging up to the reserve (the floor is the current charge)"""
+    prices = np.r_[np.full(16, 0.40), 0.30 + 0.002 * np.random.default_rng(5).standard_normal(176)]
+    o0, o, info = _reserve_case(prices, 1.75)                              # 25 %
+    assert np.diff(o0["soc"]).min() < -0.05                                # the normal plan discharges
+    assert info["applied"] and info["floor"] == 25.0 and info["replanned"]
+    assert np.allclose(o["soc"], 1.75) and np.abs(o["bat"]).max() < 1e-9   # holds exactly what it has
+    assert info["stop_soc"] == 25.0
+    # at or below the minimum: nothing to hold, no second run
+    for soc0 in (0.14, 0.1):
+        o0, o, info = _reserve_case(prices, soc0)
+        assert o is o0 and info["reason"] == "at_minimum" and not info["applied"] and not info["replanned"], soc0
+    # a (live) minimum at or above the reserve already keeps it: applied, no second run
+    o0, o, info = _reserve_case(prices, 3.0, **{P.BAT_MIN_SOC: 35.0})
+    assert o is o0 and info["reason"] == "covered_by_minimum" and info["applied"] and info["stop_soc"] == 35.0
+    # solar surplus below the charge threshold (low feed-in: storing it pays) is still stored and used again, never below the start
+    pv = np.zeros(192)
+    pv[40:44] = 0.9                                                        # ~0.4 kWh surplus at 10 h
+    o0, o, info = _reserve_case(prices, 1.75, pv=pv, feed=np.full(192, 0.05))
+    assert info["applied"] and 0.1 < info["charge_kwh"] < 0.5, info
+    assert np.diff(o["soc"]).max() > 0.05 and o["soc"].min() >= 1.75 - 1e-9 and o["soc"][-1] <= 1.75 + 0.15
+
+
+def test_reserve_release_hysteresis():
+    """released by a planned charge: stays released while at least RESERVE_KEEP_RELEASED_KWH is planned, applies again below"""
+    prices = np.r_[np.full(16, 0.40), 0.30 + 0.002 * np.random.default_rng(4).standard_normal(176)]
+    pv = np.zeros(192)
+    pv[40:44] = 0.9
+    feed = np.full(192, 0.05)
+    o0, o, info = _reserve_case(prices, 4.2, pv=pv, feed=feed)
+    kwh = info["charge_kwh"]
+    assert planner.RESERVE_KEEP_RELEASED_KWH <= kwh < planner.RESERVE_MIN_CHARGE_KWH, info
+    assert info["applied"]
+    o0, o, info = _reserve_case(prices, 4.2, pv=pv, feed=feed, prev_reason="charge_planned")
+    assert not info["applied"] and info["reason"] == "charge_planned" and o is o0
+    o0, o, info = _reserve_case(prices, 4.2, prev_reason="charge_planned")   # nothing planned: applies again
+    assert info["applied"]
+
+
+def test_start_outside_the_soc_range_stays_feasible():
+    """a charge below the minimum (e.g. a minimum raised by a live entity) is held: no grid charging up to the minimum and
+    no broken plan; a charge above the maximum may only go down. Inside the range nothing changes."""
+    prices = np.r_[np.full(16, 0.40), 0.30 + 0.002 * np.random.default_rng(6).standard_normal(176)]
+    o = _battery_only(prices, 1.0, **{P.BAT_MIN_SOC: 30.0, P.BAT_RESERVE: 0})
+    assert np.abs(o["bat"]).max() < 1e-9 and np.allclose(o["soc"], o["soc"][0]) and np.all(o["cost"] < 1e6)
+    o = _battery_only(prices, 1.8, **{P.BAT_MIN_SOC: 30.0, P.BAT_RESERVE: 0})
+    assert o["bat"].max() < 1e-9                                           # was: 1.5 kW grid charge in the first quarter
+    o = _battery_only(prices, 7.0, **{P.BAT_MAX_SOC: 50.0, P.BAT_RESERVE: 0})
+    assert o["bat"].max() < 1e-9 and o["soc"].min() >= 0.14 - 1e-9 and o["soc"][16] < 7.0 - 1.0
+
+
+def test_reserve_off_is_unchanged():
+    """reserve 0 = off: the plan is exactly the normal plan (0.3.12); a raised floor equal to the minimum changes nothing"""
+    from heat_planner.engine import optimizer as O
+    prices = np.r_[np.full(16, 0.40), 0.30 + 0.002 * np.random.default_rng(4).standard_normal(176)]
+    o0, o, info = _reserve_case(prices, 4.2, **{P.BAT_RESERVE: 0})
+    assert o is o0 and info["reason"] == "off" and not info["applied"]
+    p = P.normalise({P.BAT_CAPACITY: 7.0, P.BAT_MIN_SOC: 2.0, P.BAT_CHARGE_KW: 3.0, P.BAT_DISCHARGE_KW: 3.0})
+    bat = O.battery_options(p)
+    assert O.soc_grid(O.with_floor(bat, bat["soc_min"]))[1] == O.soc_grid(bat)[1]
+    assert O.with_floor(bat, 99.0)["soc_min"] == bat["soc_max"] and O.with_floor(bat, 0.0)["soc_min"] == bat["soc_min"]
+    raw = synthetic_raw()
+    opts = dict(OPTIONS, **{P.PLAN_BATTERY: True, P.BAT_CAPACITY: 7.0, P.BAT_MIN_SOC: 2.0})
+    r_off = planner.run(raw, dict(opts, **{P.BAT_RESERVE: 0}))
+    assert r_off["battery"]["reserve_applied"] is False and r_off["battery"]["reserve"]["reason"] == "off"
+
+
+def test_reserve_price_crash_uses_energy_above_reserve():
+    """full battery, prices fall from 0.40 to 0.20 and stay there (no charge worth planning): everything above the reserve is
+    used before/after the crash, the reserve itself is kept"""
+    crash = np.r_[np.full(8, 0.40), 0.20 + 0.01 * np.random.default_rng(1).standard_normal(200)]
+    o0, o, info = _reserve_case(crash, 7.0)
+    assert o0["soc"][-1] < 0.5 and info["replanned"]
+    assert o["soc"].min() >= 2.1 - 1e-9 and o["soc"][-1] <= 2.1 + 0.15     # used down to the reserve
+    assert o["soc"][8] <= 2.1 + 0.15                                      # sold before the crash like the normal plan
+    assert abs(o["soc"][8] - 2.1 - max(o0["soc"][8] - 2.1, 0)) < 0.15     # ... down to the reserve instead of the minimum
+    assert info["given_up"] > 0
+
+
+def test_reserve_in_planner_run():
+    """planner.run: the rule is exposed in the battery attributes and the plan holds the floor"""
+    tz = ZoneInfo(TZ)
+    now = dt.datetime(2026, 11, 3, 17, 7, tzinfo=tz).timestamp()          # expensive evening
+    raw = synthetic_raw(now)
+    raw["states"]["sensor.battery_energy"] = dict(s="5.0", a=dict(unit_of_measurement="kWh"))
+    opts = dict(OPTIONS, **{P.PLAN_BATTERY: True, P.BAT_CAPACITY: 7.0, P.BAT_MIN_SOC: 2.0, P.BAT_CHARGE_KW: 3.0,
+                            P.BAT_DISCHARGE_KW: 3.0, P.BAT_RESERVE_HOURS: 1})
+    r = planner.run(raw, opts, lang="nl")
+    b = r["battery"]
+    assert b["reserve_applied"] is True and b["reserve"]["reason"] == "no_charge_planned", b["reserve"]
+    assert b["reserve_stop_soc"] == 30.0 and b["reserve"]["replanned"]
+    assert min(b["soc"]) >= 2.1 - 1e-3 and min(b["soc"] + b["soc_tail"]) >= 2.1 - 1e-3
+    assert b["reserve"]["note"].startswith("geen lading gepland binnen 1 u")
+    r2 = planner.run(raw, dict(opts, **{P.BAT_RESERVE: 0}), lang="nl")
+    assert min(r2["battery"]["soc"]) < 2.1                                 # without the reserve the evening empties it
 
 
 if __name__ == "__main__":

@@ -316,6 +316,8 @@
           "battery_band_high": "Preferred charge band, upper limit",
           "battery_band_penalty": "Penalty outside the band",
           "battery_band_penalty_max": "Maximum penalty outside the band",
+          "battery_reserve_soc": "Reserve charge",
+          "battery_reserve_hours": "Reserve window",
           "battery_min_soc_entities": "Minimum charge entities (optional)",
           "battery_min_soc": "Minimum charge",
           "battery_max_soc_entity": "Maximum charge entity (optional)",
@@ -345,6 +347,8 @@
           "battery_band_high": "Battery health: upper limit of the preferred charge band (%).",
           "battery_band_penalty": "Per hour per percentage point outside the band; only the next 36 hours of the plan count. Steers the plan only; not counted as a cost. Has no effect when standby use is 0. 0 = off.",
           "battery_band_penalty_max": "Cap per hour. The plan also limits the penalty to half the standby cost per hour, so the band can outweigh at most a few cents of real gains per plan: the battery is never charged from the grid just to reach the band and stored energy is still used or sold after a price drop.",
+          "battery_reserve_soc": "When the plan has no charge (from the grid or solar, at least 0.5 kWh) within the reserve window, the battery is not discharged below this charge (%). Below it the battery holds what it has (no discharging, no grid charging to reach it). With a charge planned in the window the full range is used. 0 = off.",
+          "battery_reserve_hours": "Hours from now in which a planned charge releases the reserve.",
           "battery_export": "Allow discharging to the grid."
         }
       },

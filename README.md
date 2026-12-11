@@ -121,6 +121,21 @@ are correlated; fix the internal gains from your electricity data and fit the re
   whatever rate and cap you set), and it only counts in the first 36 hours of the plan (so its total per plan is at
   most 0.5 x standby x 36 h x price, about 0.11 at 0.30 with the defaults). With `battery_standby_kw` = 0 it has no
   effect. It only steers the plan (not a cost). 0 = off.
+- Battery reserve (`battery_reserve_soc`, default 30 %, and `battery_reserve_hours`, default 36 h): the planner first
+  makes the normal plan. When that plan stores less than 0.5 kWh (from the grid or solar) within the next
+  `battery_reserve_hours`, it plans again with the minimum charge raised to the reserve for the whole horizon, so the
+  battery is not emptied while no new charge is in sight. Energy above the reserve is still used as usual. When the
+  battery is already below the reserve it holds what it has: no discharging, and no grid charging just to reach the
+  reserve (the raised minimum is the lower of the reserve and the current charge, never below `battery_min_soc`).
+  With a charge planned within the window the normal plan is used (the battery may go below the reserve); once released
+  it stays released while at least 0.3 kWh is planned, so forecast noise around 0.5 kWh does not flip it every run.
+  The second optimiser run (about as long as the first) only happens when the normal plan would discharge below that
+  level. A live minimum (`battery_min_soc_entities`) at or above the reserve already keeps it (no second run). Do not
+  write the reserve into such a minimum entity yourself: the planner then sees it as the device minimum and can no
+  longer release it. On by default (30 %); 0 = off.
+- A charge outside the minimum/maximum (for example after a minimum entity was raised) is held where it is: the plan
+  never discharges below the minimum or charges above the maximum, but it does not have to grid-charge up to the
+  minimum in the first quarter either.
 - Comfort penalties are soft costs per K per 15-minute slot: `comfort_penalty` (default 20) below the minimum or
   above the maximum (10x below the hard minimum) and `margin_penalty` (default 2) inside the safety margin
   (4x at the end of the horizon). A higher margin penalty makes the planner heat earlier and safer, a lower one
@@ -360,7 +375,15 @@ from now until midnight) and `total` (the sum), plus `tomorrow` (plan for the ne
 `import_cost`, `export_kwh`, `export_revenue`, `net`, average prices) and an attribution that adds up to `net`:
 `house` (without hot water), `boiler` (hot water), `heating`, `solar_self` (saving from self-use), `solar_export`
 (export revenue of the surplus), `battery`, `total`, with the matching kWh and `battery_wear` (not in the total). The plan's `cost_breakdown` also has `battery_standby` (not in the total). The battery sensor shows `min_margin`, `soc_band`, and
-for the whole horizon `min_margin_total` and `soc_band_penalty` (optimiser preferences, not money).
+for the whole horizon `min_margin_total` and `soc_band_penalty` (optimiser preferences, not money). `reserve_applied` and
+`reserve` show the battery reserve: `reserve_pct` and `hours` (settings), `reason` (`off`, `charge_planned`,
+`at_minimum` (nothing above the minimum), `covered_by_minimum` (the minimum is at or above the reserve),
+`no_charge_planned`), `note` (readable), `floor` (planning minimum %, the lower of the reserve and the current charge),
+`stop_soc` (also flat as `reserve_stop_soc`: while applied, an executor should not discharge below this %, also when it
+covers more house load than planned), `charge_kwh` (stored within the window in the normal plan), `replanned` (the
+second run was used), `given_up` (money: what the reserve costs over the horizon compared with the normal plan, incl.
+the value of the energy and heat stored at the end, without comfort penalties and optimiser preferences, before
+hot-water charges move to the heating edges) and `runtime_s` of the second run (also included in the plan's `runtime_s`).
 Positive = cost, negative = revenue or saving. In `realised` the house is the remainder behind the meter, hot water is
 the heat pump electricity while space heating is off (needs the heating-active entity), and the battery energy comes
 from the battery energy counters when both are configured and have statistics today, otherwise from its level

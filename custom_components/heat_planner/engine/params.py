@@ -75,6 +75,8 @@ BAT_BAND_LOW = "battery_band_low"      # %: preferred charge band (battery healt
 BAT_BAND_HIGH = "battery_band_high"    # %: preferred charge band, upper limit
 BAT_BAND_PENALTY = "battery_band_penalty"          # currency per hour per %-point outside the band (optimiser only)
 BAT_BAND_PENALTY_MAX = "battery_band_penalty_max"  # currency per hour: cap of that penalty
+BAT_RESERVE = "battery_reserve_soc"    # %: no discharge below this charge while no charge is planned within the window (0 = off)
+BAT_RESERVE_HOURS = "battery_reserve_hours"  # h: window (from now) in which a planned charge releases the reserve
 BAT_MIN_SOC = "battery_min_soc"        # %
 BAT_MAX_SOC = "battery_max_soc"        # %
 BAT_EXPORT = "battery_export"          # battery may discharge to the grid
@@ -239,6 +241,8 @@ NUMBERS: dict[str, tuple[float, float, float]] = {
     BAT_BAND_HIGH: (90.0, 0.0, 100.0),
     BAT_BAND_PENALTY: (0.0001, 0.0, 0.1),
     BAT_BAND_PENALTY_MAX: (0.003, 0.0, 1.0),
+    BAT_RESERVE: (30.0, 0.0, 100.0),
+    BAT_RESERVE_HOURS: (36.0, 1.0, 168.0),
     BAT_MIN_SOC: (0.0, 0.0, 100.0),
     BAT_MAX_SOC: (100.0, 0.0, 100.0),
     DHW_POWER: (2.0, 0.1, 20.0),
