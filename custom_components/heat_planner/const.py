@@ -67,7 +67,7 @@ NUMBER_UI: dict[str, tuple[str | None, float | str]] = {
     P.PEAK_SHARE: ("%", 1),
     P.BAT_CAPACITY: ("kWh", "any"), P.BAT_CHARGE_KW: ("kW", "any"), P.BAT_DISCHARGE_KW: ("kW", "any"), P.BAT_CHARGE_EFF: (None, "any"),
     P.BAT_DISCHARGE_EFF: (None, "any"), P.BAT_WEAR: ("/kWh", "any"), P.BAT_STANDBY: ("kW", "any"), P.BAT_MIN_MARGIN: ("/kWh", "any"),
-    P.BAT_BAND_LOW: ("%", 1), P.BAT_BAND_HIGH: ("%", 1), P.BAT_BAND_PENALTY: ("/h", "any"), P.BAT_BAND_PENALTY_MAX: ("/h", "any"), P.BAT_MIN_SOC: ("%", 1), P.BAT_MAX_SOC: ("%", 1),
+    P.BAT_BAND_LOW: ("%", 1), P.BAT_BAND_HIGH: ("%", 1), P.BAT_BAND_PENALTY: ("/h/%", "any"), P.BAT_BAND_PENALTY_MAX: ("/h", "any"), P.BAT_MIN_SOC: ("%", 1), P.BAT_MAX_SOC: ("%", 1),
     P.DHW_POWER: ("kW", "any"), P.DHW_CHARGE_HOURS: ("h", 0.25), P.DHW_COP_REF: (None, "any"), P.DHW_COP_SLOPE: ("1/K", "any"),
     P.DHW_TARGET: ("°C", 0.5), P.DHW_LOW: ("°C", 0.5), P.DHW_HYST: ("K", 0.5), P.DHW_PER_DAY: (None, 1), P.DHW_MIN_GAP: ("h", 0.25),
     P.LEGIONELLA_HOURS: ("h", 0.25),

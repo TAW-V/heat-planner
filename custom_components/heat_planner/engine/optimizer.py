@@ -5,7 +5,8 @@ State: room temperature x (mass - room) grid (bilinear interpolation of the valu
 Decisions per slot: heating off / start / run (full-load heat output, no modulation) and battery charge/discharge.
 Objective: import cost - export revenue + battery wear + battery standby + start cost + comfort penalty - terminal value of stored
 heat and battery energy; in joint mode also two battery preferences that are not money (left out of the reported cost): a minimum
-margin per kWh discharged and a small capped penalty per hour outside the preferred charge band. The forward pass re-simulates the exact 3-state model with the value function; the
+margin per kWh discharged and a small capped penalty per hour outside the preferred charge band (first BAND_HOURS
+only, at most half the standby cost). The forward pass re-simulates the exact 3-state model with the value function; the
 backward pass is checkpointed to keep memory small.
 Post-check: the grid interpolation can misjudge heat stored long before it is needed, so the DP schedule is refined
 by a local search over its heating blocks that scores every candidate with the exact model (see refine()).
@@ -29,6 +30,9 @@ SOC_STEP = 0.1          # nominal battery grid step (kWh); adjusted so min and m
 SOC_STEP_RANGE = (0.85, 1.2)  # the step may deviate this much from the nominal step to make full power a whole number of steps
 STEP_TOLERANCE = 0.005  # a full-power step may exceed the power limit by at most 0.5 % (the executor clips to the limit anyway)
 BAT_TIE = 5e-5          # tie-breaker per slot with battery action (currency): equal prices -> fewer quarters at full power
+BAT_TIE_PARTIAL = 0.5 * BAT_TIE   # extra tie-breaker per slot below full power: equal prices -> full power first, one partial
+BAND_HOURS = 36.0       # the charge-band preference only counts in the first 36 h of the plan: bounds its total per plan
+BAND_STANDBY_SHARE = 0.5  # per slot the band preference is at most this share of the standby cost of holding energy
 CHECKPOINT = 12
 VALUE_DTYPE = np.float32  # value function arrays: float32 halves the memory traffic of the DP (costs stay exact to ~1e-5)
 
@@ -50,8 +54,10 @@ def battery_options(p: dict) -> dict:
 
 def band_penalty(bat: dict, soc) -> np.ndarray:
     """battery-health preference per state (currency per slot): rate x %-points outside [band_low, band_high], at most band_max
-    per hour. Summed over the slots it grows with the time spent outside the band (and with the distance), but never faster
-    than band_max per hour. Not money: it only steers the optimiser (with a small cap it never keeps energy that should be used)."""
+    per hour. Not money: it only steers the optimiser. plan() further limits it per slot to BAND_STANDBY_SHARE x the standby
+    cost of that slot and counts it only in the first BAND_HOURS, so holding energy just for the band never pays (no grid
+    charging to reach it, no energy kept after a price drop) and the band can never outweigh more than a small, bounded
+    amount of real earnings per plan. With battery_standby_kw = 0 the band has no effect."""
     soc = np.asarray(soc, float)
     rate, cap = max(0.0, float(bat.get("band_rate") or 0.0)), max(0.0, float(bat.get("band_max") or 0.0))
     if rate <= 0 or cap <= 0 or bat["cap"] <= 0:
@@ -173,6 +179,8 @@ def plan(p: dict, model: Model, inp: dict, x0, r0: int = 0, soc0: float = 0.0, b
         held = socg > bat["soc_min"] + 1e-6
         stb_kw = max(0.0, float(bat.get("standby") or 0.0))
         band = band_penalty(bat, socg)                      # battery-health preference per state and slot (not money)
+        # ... at most half the standby cost of the slot and only in the first BAND_HOURS (bounded total per plan)
+        band_lim = np.where(np.arange(N) * DT < BAND_HOURS - 1e-9, BAND_STANDBY_SHARE * stb_kw * DT * np.maximum(pr, 0.0), 0.0)
         margin_kwh = max(0.0, float(bat.get("margin") or 0.0))
     else:
         ds = 1.0
@@ -183,6 +191,7 @@ def plan(p: dict, model: Model, inp: dict, x0, r0: int = 0, soc0: float = 0.0, b
         held = np.zeros(1, bool)
         stb_kw = 0.0
         band = np.zeros(1)
+        band_lim = np.zeros(N)
         margin_kwh = 0.0
     INF = 1e9
     Cr, Cs = model.Cr, model.Cs
@@ -198,8 +207,10 @@ def plan(p: dict, model: Model, inp: dict, x0, r0: int = 0, soc0: float = 0.0, b
         # filling from the grid "for the terminal" does not pay
         vb = max(0.0, TERMINAL_FRACTION * float(np.median(pr[tail])) * bat["eta_d"] - bat["wear"],
                  float(np.median(f[tail])) * bat["eta_d"] - bat["wear"])
-        # stored energy still has to pass the minimum margin when it is used later: same hurdle in the terminal value
-        VN -= max(0.0, vb - margin_kwh * bat["eta_d"]) * socg[None, :, None]
+        # stored energy still has to pass the minimum margin when it is used later: same hurdle in the terminal value.
+        # No floor at 0: the margin must cancel exactly for energy that is already stored (it only judges a new cycle),
+        # also when vb is small; a negative value only means that new energy is not worth storing for the terminal
+        VN -= (vb - margin_kwh * bat["eta_d"]) * socg[None, :, None]
     VT = VALUE_DTYPE
     VN = VN.astype(VT)
 
@@ -221,12 +232,14 @@ def plan(p: dict, model: Model, inp: dict, x0, r0: int = 0, soc0: float = 0.0, b
     if bat:
         bk_all = np.where(js > 0, js * ds / bat["eta_c"], js * ds * bat["eta_d"]) / DT   # grid-side kW (+ = charge)
         tie = np.where(js != 0, BAT_TIE, 0.0)   # only decides between (nearly) equal plans; not part of the reported cost
+        tie = tie + np.where((js != 0) & (js != Jc) & (js != -Jd), BAT_TIE_PARTIAL, 0.0)
+        tie_only = tie.copy()
         # minimum margin per kWh discharged (AC side, like wear): the battery only cycles when the gain beats it; not money
         tie = tie + margin_kwh * np.where(js < 0, -js * ds * bat["eta_d"], 0.0)
     else:
         bk_all = np.zeros(1)
         tie = np.zeros(1)
-    state_extra = band.any()
+    state_extra = bool(band.any() and band_lim.any())
 
     def standby_cost(k):
         """per battery state (start of slot k): cost of the standby drain"""
@@ -278,8 +291,8 @@ def plan(p: dict, model: Model, inp: dict, x0, r0: int = 0, soc0: float = 0.0, b
                 np.minimum(out[dst], src + c[jj], out=out[dst])
             if stb_kw > 0:
                 out += standby_cost(k).astype(VT)[:, None]
-            if state_extra:
-                out += band.astype(VT)[:, None]
+            if state_extra and band_lim[k] > 0:
+                out += np.minimum(band, band_lim[k]).astype(VT)[:, None]
             out[..., ~sok, :] = INF
             return out
 
@@ -365,15 +378,15 @@ def plan(p: dict, model: Model, inp: dict, x0, r0: int = 0, soc0: float = 0.0, b
             if bat and stb_kw > 0:
                 out["standby"][k] = float(standby_cost(k)[si])
             if bat:
-                out["band"][k] = float(band[si])
-                out["hurdle"][k] = float(tie[j + Jd]) - (BAT_TIE if j != 0 else 0.0)   # minimum margin of this slot
+                out["band"][k] = float(min(band[si], band_lim[k]))
+                out["hurdle"][k] = float(tie[j + Jd] - tie_only[j + Jd])   # minimum margin of this slot
             out["cost"][k] = cc - (float(tie[j + Jd]) if bat else 0.0) + out["standby"][k]
             x = xn
             r = rn
             si = si + j
             out["Tr"][k + 1], out["Ts"][k + 1] = x[0], x[1]
             out["soc"][k + 1] = socg[si] if bat else 0
-    out.update(floor=floor, base_floor=base_floor, vh=vh, vb=vb, vb_dp=max(0.0, vb - margin_kwh * bat["eta_d"]) if bat else 0.0,
+    out.update(floor=floor, base_floor=base_floor, vh=vh, vb=vb, vb_dp=vb - margin_kwh * bat["eta_d"] if bat else 0.0,
                soc_step=ds if bat else None,
                dis_steps_max=int(Jd) if bat else None)
     ctx = dict(N=N, L=L, r0=int(min(r0, L)), fon=fon, peak=peak, Q=Q, Pel_run=Pel_run, ramp=ramp, E=E, PV=PV, dkw=dkw, pr=pr, f=f,

@@ -581,6 +581,37 @@ def test_soc_band_does_not_force_grid_charging_or_keep_energy():
     assert o["band"].max() <= 0.003 * 0.25 + 1e-12
 
 
+def test_soc_band_is_bounded_by_standby_and_first_day():
+    """the band preference is at most half the standby cost per quarter and only counts in the first BAND_HOURS (36 h), so it never
+    keeps energy for long at low prices, never grid-charges to reach the band (whatever rate/cap), and is off with standby 0"""
+    from heat_planner.engine import optimizer as O
+    low = 0.12 + 0.003 * np.random.default_rng(3).standard_normal(240)     # full battery, price crash to 0.12
+    o = _battery_only(low, 7.0)
+    assert np.all(o["band"] <= O.BAND_STANDBY_SHARE * 0.02 * 0.25 * low + 1e-12)
+    assert not o["band"][int(O.BAND_HOURS * 4):].any()
+    assert o["soc"][96] < 0.4 * 7.0                                    # below the band within a day (held for ~2 days before)
+    dip = np.r_[np.full(8, 0.28), np.full(232, 0.30)]                  # 20 %, a mild dip: no grid charging to reach 40 %
+    for rate, cap in ((0.0001, 0.003), (0.01, 0.3), (0.1, 1.0)):
+        o = _battery_only(dip, 1.4, **{P.BAT_BAND_PENALTY: rate, P.BAT_BAND_PENALTY_MAX: cap})
+        assert o["bat"].max() < 1e-9, (rate, cap)
+        assert o["band"].sum() <= 0.5 * 0.02 * O.BAND_HOURS * 0.30 + 1e-9        # bounded total per plan
+    spread = np.r_[np.full(12, 0.35), np.full(228, 0.30)]             # standby 0: the band never blocks a real gain
+    o = _battery_only(spread, 2.8, **{P.BAT_STANDBY: 0.0})
+    assert o["soc"][12] < 0.5 and o["band"].sum() == 0
+
+
+def test_min_margin_cancels_for_stored_energy():
+    """the minimum margin only judges a new charge/discharge cycle: energy that is already stored is used exactly as without
+    a margin, also when the terminal value is small (import 0.05, no standby)"""
+    low = 0.05 + 0.002 * np.random.default_rng(2).standard_normal(240)
+    off = {P.BAT_STANDBY: 0.0, P.BAT_BAND_PENALTY: 0.0}
+    o0 = _battery_only(low, 7.0, **off, **{P.BAT_MIN_MARGIN: 0.0})
+    o1 = _battery_only(low, 7.0, **off)
+    assert o1["soc"][-1] < 0.5                                         # the stored energy is used, not kept as a hurdle
+    assert abs(np.maximum(-o1["bat"], 0).sum() - np.maximum(-o0["bat"], 0).sum()) * 0.25 < 0.2
+    assert abs(o1["cost"].sum() - o0["cost"].sum()) < 0.01
+
+
 def test_live_battery_first_quarter_limit():
     """planning limits from settings (input_number in W) for all quarters, the live (BMS) limit only for the current quarter"""
     tz = ZoneInfo(TZ)

@@ -340,11 +340,11 @@
           "battery_live_discharge_power_attribute": "Leeg laten om de status van de entiteit te gebruiken, bijv. max_discharge_power.",
           "battery_wear": "Per ontladen kWh.",
           "battery_standby_kw": "Vermogen dat de batterij zelf gebruikt zolang hij energie boven de minimumlading vasthoudt (kW). Gewaardeerd tegen de inkoopprijs, zodat energie vasthouden niet gratis is.",
-          "battery_min_margin": "Per ontladen kWh (bovenop slijtage). De batterij laadt en ontlaadt alleen als de verwachte winst hoger is, dus niet voor een paar cent. Stuurt alleen het plan; telt niet mee als kosten.",
+          "battery_min_margin": "Per ontladen kWh (bovenop slijtage). De batterij begint alleen een laad- en ontlaadcyclus als de verwachte winst hoger is, dus niet voor een paar cent. Energie die al opgeslagen is wordt gebruikt alsof er geen marge is. Stuurt alleen het plan; telt niet mee als kosten.",
           "battery_band_low": "Batterijgezondheid: het plan houdt de lading bij voorkeur tussen deze grenzen (%).",
           "battery_band_high": "Batterijgezondheid: bovengrens van het voorkeursbereik (%).",
-          "battery_band_penalty": "Per uur per procentpunt buiten het bereik. Opgeteld over de kwartieren groeit hij met de tijd (en de afstand) buiten het bereik. Stuurt alleen het plan; telt niet mee als kosten. 0 = uit.",
-          "battery_band_penalty_max": "Maximum per uur, zodat het bereik nooit zwaarder weegt dan echte prijsverschillen: opgeslagen energie kan altijd nog gebruikt of verkocht worden. Houd het onder de standbykosten per uur, zodat de batterij niet uit het net wordt geladen alleen om het bereik te halen.",
+          "battery_band_penalty": "Per uur per procentpunt buiten het bereik; alleen de komende 36 uur van het plan tellen mee. Stuurt alleen het plan; telt niet mee als kosten. Werkt niet als het standbyverbruik 0 is. 0 = uit.",
+          "battery_band_penalty_max": "Maximum per uur. Het plan beperkt de strafkost daarnaast tot de helft van de standbykosten per uur, zodat het bereik hooguit een paar cent echte winst per plan kan wegdrukken: de batterij wordt nooit uit het net geladen alleen om het bereik te halen en opgeslagen energie wordt na een prijsdaling nog steeds gebruikt of verkocht.",
           "battery_export": "Ontladen naar het net toestaan."
         }
       },

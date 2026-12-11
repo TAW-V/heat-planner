@@ -340,11 +340,11 @@
           "battery_live_discharge_power_attribute": "Leave empty to use the entity state, e.g. max_discharge_power.",
           "battery_wear": "Per discharged kWh.",
           "battery_standby_kw": "Power the battery uses itself while it holds energy above its minimum charge (kW). Valued at the import price, so holding energy is not free.",
-          "battery_min_margin": "Per discharged kWh (on top of wear). The battery only cycles when the expected gain beats this, so it does not charge and discharge for a few cents. Steers the plan only; not counted as a cost.",
+          "battery_min_margin": "Per discharged kWh (on top of wear). The battery only starts a charge and discharge cycle when the expected gain beats this, so it does not cycle for a few cents. Energy that is already stored is used as if there were no margin. Steers the plan only; not counted as a cost.",
           "battery_band_low": "Battery health: the plan prefers to keep the charge between these limits (%).",
           "battery_band_high": "Battery health: upper limit of the preferred charge band (%).",
-          "battery_band_penalty": "Per hour per percentage point outside the band. Summed over the quarters it grows with the time (and the distance) outside the band. Steers the plan only; not counted as a cost. 0 = off.",
-          "battery_band_penalty_max": "Cap per hour, so the band never outweighs real price differences: stored energy can always still be used or sold. Keep it below the standby cost per hour so the battery is not charged from the grid just to reach the band.",
+          "battery_band_penalty": "Per hour per percentage point outside the band; only the next 36 hours of the plan count. Steers the plan only; not counted as a cost. Has no effect when standby use is 0. 0 = off.",
+          "battery_band_penalty_max": "Cap per hour. The plan also limits the penalty to half the standby cost per hour, so the band can outweigh at most a few cents of real gains per plan: the battery is never charged from the grid just to reach the band and stored energy is still used or sold after a price drop.",
           "battery_export": "Allow discharging to the grid."
         }
       },
