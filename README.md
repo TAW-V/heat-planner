@@ -107,6 +107,18 @@ are correlated; fix the internal gains from your electricity data and fit the re
 - Battery standby (`battery_standby_kw`, default 0.02 kW): many batteries use a little power themselves while they
   hold energy above their minimum charge. Every quarter in which the planned charge is above the minimum costs this
   power at the import price of that quarter, so holding energy for a small price difference is not free (0 = off).
+- Battery minimum margin (`battery_min_margin`, default 0.03 per kWh discharged, on top of wear): the battery only
+  charges and discharges when the expected gain beats this margin, so it does not cycle for a few cents. It is a
+  hurdle in the optimiser only (also applied to the terminal value of stored energy, so it never decides *when*
+  energy that is already stored gets used) and is not counted as a cost. It does not stop the battery from covering
+  the house when the price difference clearly pays.
+- Battery charge band (battery health, `battery_band_low` / `battery_band_high`, default 40 / 90 %): every quarter
+  the planned charge is outside the band costs `battery_band_penalty` (default 0.0001 per hour per percentage point
+  outside) up to `battery_band_penalty_max` (default 0.003 per hour). Summed over the quarters the penalty grows with
+  the time and the distance outside the band, but never faster than the cap. It only steers the plan (not a cost).
+  Keep the cap small and below the standby cost per hour: then the battery is not charged from the grid just to
+  reach the band, and stored energy is still used or sold after a price drop (stored energy is never valued at its
+  purchase price). 0 = off.
 - Comfort penalties are soft costs per K per 15-minute slot: `comfort_penalty` (default 20) below the minimum or
   above the maximum (10x below the hard minimum) and `margin_penalty` (default 2) inside the safety margin
   (4x at the end of the horizon). A higher margin penalty makes the planner heat earlier and safer, a lower one
@@ -331,7 +343,8 @@ from now until midnight) and `total` (the sum), plus `tomorrow` (plan for the ne
 `tomorrow_known_share` = share of quarters with known prices). Each part has the real meter flows (`import_kwh`,
 `import_cost`, `export_kwh`, `export_revenue`, `net`, average prices) and an attribution that adds up to `net`:
 `house` (without hot water), `boiler` (hot water), `heating`, `solar_self` (saving from self-use), `solar_export`
-(export revenue of the surplus), `battery`, `total`, with the matching kWh and `battery_wear` (not in the total). The plan's `cost_breakdown` also has `battery_standby` (not in the total).
+(export revenue of the surplus), `battery`, `total`, with the matching kWh and `battery_wear` (not in the total). The plan's `cost_breakdown` also has `battery_standby` (not in the total). The battery sensor shows `min_margin`, `soc_band`, and
+for the whole horizon `min_margin_total` and `soc_band_penalty` (optimiser preferences, not money).
 Positive = cost, negative = revenue or saving. In `realised` the house is the remainder behind the meter, hot water is
 the heat pump electricity while space heating is off (needs the heating-active entity), and the battery energy comes
 from the battery energy counters when both are configured and have statistics today, otherwise from its level

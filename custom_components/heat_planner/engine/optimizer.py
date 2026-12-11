@@ -4,7 +4,8 @@ State: room temperature x (mass - room) grid (bilinear interpolation of the valu
 (minimum block length) and, in joint mode, the battery state of charge on a ~0.1 kWh grid (step chosen so full charge/discharge power are whole steps).
 Decisions per slot: heating off / start / run (full-load heat output, no modulation) and battery charge/discharge.
 Objective: import cost - export revenue + battery wear + battery standby + start cost + comfort penalty - terminal value of stored
-heat and battery energy. The forward pass re-simulates the exact 3-state model with the value function; the
+heat and battery energy; in joint mode also two battery preferences that are not money (left out of the reported cost): a minimum
+margin per kWh discharged and a small capped penalty per hour outside the preferred charge band. The forward pass re-simulates the exact 3-state model with the value function; the
 backward pass is checkpointed to keep memory small.
 Post-check: the grid interpolation can misjudge heat stored long before it is needed, so the DP schedule is refined
 by a local search over its heating blocks that scores every candidate with the exact model (see refine()).
@@ -38,11 +39,26 @@ def battery_options(p: dict) -> dict:
     out = dict(cap=cap, soc_min=cap * p[P.BAT_MIN_SOC] / 100, soc_max=cap * p[P.BAT_MAX_SOC] / 100,
                p_ch=p[P.BAT_CHARGE_KW], p_dis=p[P.BAT_DISCHARGE_KW], eta_c=p[P.BAT_CHARGE_EFF],
                eta_d=p[P.BAT_DISCHARGE_EFF], wear=p[P.BAT_WEAR], export=p[P.BAT_EXPORT], ds=SOC_STEP,
-               standby=p.get(P.BAT_STANDBY, 0.0))
+               standby=p.get(P.BAT_STANDBY, 0.0), margin=p.get(P.BAT_MIN_MARGIN, 0.0),
+               band_low=p.get(P.BAT_BAND_LOW, 0.0), band_high=p.get(P.BAT_BAND_HIGH, 100.0),
+               band_rate=p.get(P.BAT_BAND_PENALTY, 0.0), band_max=p.get(P.BAT_BAND_PENALTY_MAX, 0.0))
     for key, live in (("p_ch0", p.get("_live_charge_kw")), ("p_dis0", p.get("_live_discharge_kw"))):
         if live is not None:
             out[key] = max(0.0, min(float(live), out[key[:-1]]))
     return out
+
+
+def band_penalty(bat: dict, soc) -> np.ndarray:
+    """battery-health preference per state (currency per slot): rate x %-points outside [band_low, band_high], at most band_max
+    per hour. Summed over the slots it grows with the time spent outside the band (and with the distance), but never faster
+    than band_max per hour. Not money: it only steers the optimiser (with a small cap it never keeps energy that should be used)."""
+    soc = np.asarray(soc, float)
+    rate, cap = max(0.0, float(bat.get("band_rate") or 0.0)), max(0.0, float(bat.get("band_max") or 0.0))
+    if rate <= 0 or cap <= 0 or bat["cap"] <= 0:
+        return np.zeros(soc.shape)
+    pct = soc / bat["cap"] * 100
+    depth = np.maximum(0.0, float(bat.get("band_low", 0.0)) - pct) + np.maximum(0.0, pct - float(bat.get("band_high", 100.0)))
+    return DT * np.minimum(cap, rate * np.round(depth, 6))
 
 
 def max_steps(kwh: float, ds: float) -> int:
@@ -156,6 +172,8 @@ def plan(p: dict, model: Model, inp: dict, x0, r0: int = 0, soc0: float = 0.0, b
         # standby drain while the battery holds energy above its minimum: valued at the import price of the slot
         held = socg > bat["soc_min"] + 1e-6
         stb_kw = max(0.0, float(bat.get("standby") or 0.0))
+        band = band_penalty(bat, socg)                      # battery-health preference per state and slot (not money)
+        margin_kwh = max(0.0, float(bat.get("margin") or 0.0))
     else:
         ds = 1.0
         S = 1
@@ -164,6 +182,8 @@ def plan(p: dict, model: Model, inp: dict, x0, r0: int = 0, soc0: float = 0.0, b
         sok = np.ones(1, bool)
         held = np.zeros(1, bool)
         stb_kw = 0.0
+        band = np.zeros(1)
+        margin_kwh = 0.0
     INF = 1e9
     Cr, Cs = model.Cr, model.Cs
     tail = slice(max(0, N - 96), N)
@@ -178,7 +198,8 @@ def plan(p: dict, model: Model, inp: dict, x0, r0: int = 0, soc0: float = 0.0, b
         # filling from the grid "for the terminal" does not pay
         vb = max(0.0, TERMINAL_FRACTION * float(np.median(pr[tail])) * bat["eta_d"] - bat["wear"],
                  float(np.median(f[tail])) * bat["eta_d"] - bat["wear"])
-        VN -= vb * socg[None, :, None]
+        # stored energy still has to pass the minimum margin when it is used later: same hurdle in the terminal value
+        VN -= max(0.0, vb - margin_kwh * bat["eta_d"]) * socg[None, :, None]
     VT = VALUE_DTYPE
     VN = VN.astype(VT)
 
@@ -200,9 +221,12 @@ def plan(p: dict, model: Model, inp: dict, x0, r0: int = 0, soc0: float = 0.0, b
     if bat:
         bk_all = np.where(js > 0, js * ds / bat["eta_c"], js * ds * bat["eta_d"]) / DT   # grid-side kW (+ = charge)
         tie = np.where(js != 0, BAT_TIE, 0.0)   # only decides between (nearly) equal plans; not part of the reported cost
+        # minimum margin per kWh discharged (AC side, like wear): the battery only cycles when the gain beats it; not money
+        tie = tie + margin_kwh * np.where(js < 0, -js * ds * bat["eta_d"], 0.0)
     else:
         bk_all = np.zeros(1)
         tie = np.zeros(1)
+    state_extra = band.any()
 
     def standby_cost(k):
         """per battery state (start of slot k): cost of the standby drain"""
@@ -254,6 +278,8 @@ def plan(p: dict, model: Model, inp: dict, x0, r0: int = 0, soc0: float = 0.0, b
                 np.minimum(out[dst], src + c[jj], out=out[dst])
             if stb_kw > 0:
                 out += standby_cost(k).astype(VT)[:, None]
+            if state_extra:
+                out += band.astype(VT)[:, None]
             out[..., ~sok, :] = INF
             return out
 
@@ -290,7 +316,7 @@ def plan(p: dict, model: Model, inp: dict, x0, r0: int = 0, soc0: float = 0.0, b
     r = int(min(r0, L))
     si = int(np.clip(int(round((soc0 - socg[0]) / ds)), 0, S - 1)) if bat else 0
     out = dict(u=np.zeros(N, int), Qd=np.zeros(N), Pel=np.zeros(N), Tr=np.zeros(N + 1), Ts=np.zeros(N + 1), soc=np.zeros(N + 1),
-               bat=np.zeros(N), net=np.zeros(N), cost=np.zeros(N), standby=np.zeros(N))
+               bat=np.zeros(N), net=np.zeros(N), cost=np.zeros(N), standby=np.zeros(N), band=np.zeros(N), hurdle=np.zeros(N))
     out["Tr"][0], out["Ts"][0] = x[0], x[1]
     out["soc"][0] = socg[si] if bat else 0
     for c0 in range(0, N, C):
@@ -338,13 +364,17 @@ def plan(p: dict, model: Model, inp: dict, x0, r0: int = 0, soc0: float = 0.0, b
             out["net"][k] = E[k] + dkw[k] + pel - PV[k] + out["bat"][k]
             if bat and stb_kw > 0:
                 out["standby"][k] = float(standby_cost(k)[si])
-            out["cost"][k] = cc - (BAT_TIE if bat and j != 0 else 0.0) + out["standby"][k]
+            if bat:
+                out["band"][k] = float(band[si])
+                out["hurdle"][k] = float(tie[j + Jd]) - (BAT_TIE if j != 0 else 0.0)   # minimum margin of this slot
+            out["cost"][k] = cc - (float(tie[j + Jd]) if bat else 0.0) + out["standby"][k]
             x = xn
             r = rn
             si = si + j
             out["Tr"][k + 1], out["Ts"][k + 1] = x[0], x[1]
             out["soc"][k + 1] = socg[si] if bat else 0
-    out.update(floor=floor, base_floor=base_floor, vh=vh, vb=vb, soc_step=ds if bat else None,
+    out.update(floor=floor, base_floor=base_floor, vh=vh, vb=vb, vb_dp=max(0.0, vb - margin_kwh * bat["eta_d"]) if bat else 0.0,
+               soc_step=ds if bat else None,
                dis_steps_max=int(Jd) if bat else None)
     ctx = dict(N=N, L=L, r0=int(min(r0, L)), fon=fon, peak=peak, Q=Q, Pel_run=Pel_run, ramp=ramp, E=E, PV=PV, dkw=dkw, pr=pr, f=f,
                floor=floor, floor_end=floor_end, base=base_floor, ceil=ceil, hard=hard, tr_lo=tr_lo, tr_hi=tr_hi, pen_soft=pen_soft, pen_hard=pen_hard,

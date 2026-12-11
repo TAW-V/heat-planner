@@ -523,6 +523,64 @@ def test_battery_standby_makes_holding_energy_cost():
     assert r1["battery_benefit"]["known_prices"] < r0["battery_benefit"]["known_prices"]   # standby counts in the benefit
 
 
+def _battery_only(prices, soc0, house_kw=0.5, **opts):
+    """battery-only plan with the optimiser: no heating (heat pump busy all the time), no PV, feed = price - 0.025"""
+    from heat_planner.engine import optimizer as O
+    from heat_planner.engine.model import Model
+    base = {P.PLAN_BATTERY: True, P.BAT_CAPACITY: 7.0, P.BAT_CHARGE_KW: 3.0, P.BAT_DISCHARGE_KW: 3.0, P.BAT_MIN_SOC: 2.0}
+    p = P.normalise(dict(base, **opts))
+    pr = np.asarray(prices, float)
+    n = len(pr)
+    inp = dict(To=np.full(n, 5.0), PV=np.zeros(n), E=np.full(n, house_kw), price=pr, feed=pr - 0.025, peak=np.ones(n, bool),
+               dhw=np.ones(n, bool), dhw_kw=np.zeros(n), hours=np.arange(n) * 0.25)
+    return O.plan(p, Model(p), inp, [20.0, 20.5, 0.0], battery=O.battery_options(p), soc0=soc0)
+
+
+def test_min_margin_stops_cycling_for_cents():
+    """battery_min_margin (default 0.03 per kWh discharged): no charge/discharge cycle for about a cent per kWh, but the
+    battery still charges cheaply and serves the house when the spread clearly pays; the margin is not in the cost"""
+    assert P.normalise({})[P.BAT_MIN_MARGIN] == 0.03
+    off = {P.BAT_STANDBY: 0.0, P.BAT_BAND_PENALTY: 0.0}
+    small = [0.20] * 24 + [0.20 / 0.85 + 0.035 + 0.01] * 24 + [0.20] * 48    # ~1 ct per kWh after losses and wear
+    o0 = _battery_only(small, 0.14, **off, **{P.BAT_MIN_MARGIN: 0.0})
+    o1 = _battery_only(small, 0.14, **off)
+    assert o0["bat"].max() > 0.5 and o0["bat"].min() < -0.3          # without a margin it cycles for a cent
+    assert np.abs(o1["bat"]).max() < 1e-9                              # with the default margin it stays idle
+    big = [0.20] * 24 + [0.40] * 24 + [0.20] * 48
+    o2 = _battery_only(big, 0.14, **off)
+    assert o2["bat"][:24].max() > 1.0                                  # charges in the cheap hours
+    assert np.all(o2["net"][24:48] < 0.5 - 0.3)                        # and covers the house in the expensive ones
+    assert o2["hurdle"].sum() > 0
+    # reported cost = money only (the margin is left out)
+    pr = np.asarray(big)
+    money = 0.25 * (pr * np.maximum(o2["net"], 0) - (pr - 0.025) * np.maximum(-o2["net"], 0)) + 0.035 * 0.25 * np.maximum(-o2["bat"], 0)
+    assert np.allclose(o2["cost"], money)
+
+
+def test_soc_band_penalty_shape_and_cap():
+    """battery_band_*: per quarter rate x %-points outside 40..90 %, at most the cap per hour"""
+    from heat_planner.engine import optimizer as O
+    p = P.normalise({})
+    assert (p[P.BAT_BAND_LOW], p[P.BAT_BAND_HIGH], p[P.BAT_BAND_PENALTY], p[P.BAT_BAND_PENALTY_MAX]) == (40.0, 90.0, 0.0001, 0.003)
+    bat = dict(cap=10.0, band_low=40.0, band_high=90.0, band_rate=0.0001, band_max=0.003)
+    pen = O.band_penalty(bat, np.array([0.0, 2.0, 3.5, 4.0, 6.0, 9.0, 9.5, 10.0]))
+    assert np.allclose(pen, 0.25 * np.array([0.003, 0.002, 0.0005, 0, 0, 0, 0.0005, 0.001]))
+    assert not O.band_penalty(dict(bat, band_rate=0.0), np.array([0.0])).any()
+    assert P.normalise({P.BAT_BAND_LOW: 80, P.BAT_BAND_HIGH: 50})[P.BAT_BAND_HIGH] == 80
+
+
+def test_soc_band_does_not_force_grid_charging_or_keep_energy():
+    """the band penalty never charges an empty battery from the grid just to reach the band (flat prices), and after a price
+    drop a full battery still uses its energy within the horizon (no sunk-cost hold)"""
+    flat = 0.30 + 0.005 * np.sin(np.arange(192) / 96 * 2 * np.pi)
+    o = _battery_only(flat, 0.14)
+    assert np.abs(o["bat"]).max() < 1e-9 and o["band"].sum() > 0
+    crash = 0.20 + 0.01 * np.random.default_rng(1).standard_normal(208)
+    o = _battery_only(crash, 7.0)
+    assert o["soc"][-1] < 0.5                                          # the stored energy is used or sold
+    assert o["band"].max() <= 0.003 * 0.25 + 1e-12
+
+
 def test_live_battery_first_quarter_limit():
     """planning limits from settings (input_number in W) for all quarters, the live (BMS) limit only for the current quarter"""
     tz = ZoneInfo(TZ)

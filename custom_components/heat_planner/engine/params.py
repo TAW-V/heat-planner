@@ -70,6 +70,11 @@ BAT_CHARGE_EFF = "battery_charge_eff"
 BAT_DISCHARGE_EFF = "battery_discharge_eff"
 BAT_WEAR = "battery_wear"              # currency per kWh discharged
 BAT_STANDBY = "battery_standby_kw"     # kW standby drain of the battery while it holds energy above its minimum charge
+BAT_MIN_MARGIN = "battery_min_margin"  # currency per kWh discharged: hurdle in the optimiser only (no cycling for cents)
+BAT_BAND_LOW = "battery_band_low"      # %: preferred charge band (battery health), lower limit
+BAT_BAND_HIGH = "battery_band_high"    # %: preferred charge band, upper limit
+BAT_BAND_PENALTY = "battery_band_penalty"          # currency per hour per %-point outside the band (optimiser only)
+BAT_BAND_PENALTY_MAX = "battery_band_penalty_max"  # currency per hour: cap of that penalty
 BAT_MIN_SOC = "battery_min_soc"        # %
 BAT_MAX_SOC = "battery_max_soc"        # %
 BAT_EXPORT = "battery_export"          # battery may discharge to the grid
@@ -229,6 +234,11 @@ NUMBERS: dict[str, tuple[float, float, float]] = {
     BAT_DISCHARGE_EFF: (0.922, 0.5, 1.0),
     BAT_WEAR: (0.035, 0.0, 1.0),
     BAT_STANDBY: (0.02, 0.0, 1.0),
+    BAT_MIN_MARGIN: (0.03, 0.0, 1.0),
+    BAT_BAND_LOW: (40.0, 0.0, 100.0),
+    BAT_BAND_HIGH: (90.0, 0.0, 100.0),
+    BAT_BAND_PENALTY: (0.0001, 0.0, 0.1),
+    BAT_BAND_PENALTY_MAX: (0.003, 0.0, 1.0),
     BAT_MIN_SOC: (0.0, 0.0, 100.0),
     BAT_MAX_SOC: (100.0, 0.0, 100.0),
     DHW_POWER: (2.0, 0.1, 20.0),
@@ -354,6 +364,8 @@ def normalise(opts: dict) -> dict:
         p[MAX_TEMP] = p[MIN_TEMP] + 0.5
     if p[BAT_MAX_SOC] < p[BAT_MIN_SOC]:
         p[BAT_MAX_SOC] = p[BAT_MIN_SOC]
+    if p[BAT_BAND_HIGH] < p[BAT_BAND_LOW]:
+        p[BAT_BAND_HIGH] = p[BAT_BAND_LOW]
     p[HP_MIN_HEAT] = min(p[HP_MIN_HEAT], p[HP_MAX_HEAT])
     p[COP_MAX] = max(p[COP_MAX], p[COP_MIN])
     p["_bias"] = parse_bias(p[FORECAST_BIAS])

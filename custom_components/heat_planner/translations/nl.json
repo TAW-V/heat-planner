@@ -311,6 +311,11 @@
           "battery_discharge_eff": "Ontlaadrendement",
           "battery_wear": "Slijtagekosten",
           "battery_standby_kw": "Standbyverbruik",
+          "battery_min_margin": "Minimale marge",
+          "battery_band_low": "Voorkeursbereik lading, ondergrens",
+          "battery_band_high": "Voorkeursbereik lading, bovengrens",
+          "battery_band_penalty": "Strafkost buiten het bereik",
+          "battery_band_penalty_max": "Maximale strafkost buiten het bereik",
           "battery_min_soc_entities": "Entiteiten minimale lading (optioneel)",
           "battery_min_soc": "Minimale lading",
           "battery_max_soc_entity": "Entiteit maximale lading (optioneel)",
@@ -335,6 +340,11 @@
           "battery_live_discharge_power_attribute": "Leeg laten om de status van de entiteit te gebruiken, bijv. max_discharge_power.",
           "battery_wear": "Per ontladen kWh.",
           "battery_standby_kw": "Vermogen dat de batterij zelf gebruikt zolang hij energie boven de minimumlading vasthoudt (kW). Gewaardeerd tegen de inkoopprijs, zodat energie vasthouden niet gratis is.",
+          "battery_min_margin": "Per ontladen kWh (bovenop slijtage). De batterij laadt en ontlaadt alleen als de verwachte winst hoger is, dus niet voor een paar cent. Stuurt alleen het plan; telt niet mee als kosten.",
+          "battery_band_low": "Batterijgezondheid: het plan houdt de lading bij voorkeur tussen deze grenzen (%).",
+          "battery_band_high": "Batterijgezondheid: bovengrens van het voorkeursbereik (%).",
+          "battery_band_penalty": "Per uur per procentpunt buiten het bereik. Opgeteld over de kwartieren groeit hij met de tijd (en de afstand) buiten het bereik. Stuurt alleen het plan; telt niet mee als kosten. 0 = uit.",
+          "battery_band_penalty_max": "Maximum per uur, zodat het bereik nooit zwaarder weegt dan echte prijsverschillen: opgeslagen energie kan altijd nog gebruikt of verkocht worden. Houd het onder de standbykosten per uur, zodat de batterij niet uit het net wordt geladen alleen om het bereik te halen.",
           "battery_export": "Ontladen naar het net toestaan."
         }
       },

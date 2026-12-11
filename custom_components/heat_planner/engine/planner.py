@@ -919,6 +919,11 @@ def run(raw: dict, options: dict, lang: str = "en", previous: dict | None = None
                               charge_kw=round(p[P.BAT_CHARGE_KW], 3), discharge_kw=round(p[P.BAT_DISCHARGE_KW], 3),
                               live_charge_kw=_r(bat.get("p_ch0"), 3), live_discharge_kw=_r(bat.get("p_dis0"), 3),
                               min_soc=round(p[P.BAT_MIN_SOC], 1), max_soc=round(p[P.BAT_MAX_SOC], 1), live_limits=live,
+                              # optimiser preferences (not money, not in the costs): minimum margin per kWh discharged and
+                              # the capped penalty outside the preferred charge band, summed over the whole horizon
+                              min_margin=round(p[P.BAT_MIN_MARGIN], 4), soc_band=[round(p[P.BAT_BAND_LOW], 1), round(p[P.BAT_BAND_HIGH], 1)],
+                              soc_band_penalty=round(float(np.sum(o.get("band", 0.0))), 3),
+                              min_margin_total=round(float(np.sum(o.get("hurdle", 0.0))), 3),
                               prices=[round(float(v), 4) for v in inp["price"][:nk]],
                               feed_in_prices=[round(float(v), 4) for v in inp["feed"][:nk]],
                               # tentative plan after horizon_end (expected prices): slot i starts at horizon_end + i x 15 min,
