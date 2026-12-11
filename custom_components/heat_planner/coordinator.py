@@ -182,6 +182,17 @@ class HeatPlannerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         except Exception as err:  # noqa: BLE001
             _LOGGER.warning("plan log not written: %s", err)
 
+    async def _restore_previous(self) -> dict[str, Any] | None:
+        """after a restart (no plan in memory): the running blocks of the last logged plan when it is recent
+        (plan_log.read_recent; only the block lists, nothing else of the old plan), else None = as before"""
+        try:
+            plan_log = await self.hass.async_add_import_executor_job(importlib.import_module, f"{__package__}.plan_log")
+            folder = self.hass.config.path(DOMAIN, "plans", self.entry.entry_id)
+            return await self.hass.async_add_executor_job(plan_log.read_recent, folder, dt_util.now())
+        except Exception as err:  # noqa: BLE001 - never fails the planning run
+            _LOGGER.warning("running blocks not restored from the plan log: %s", err)
+            return None
+
     async def _async_update_data(self) -> dict[str, Any]:
         if self._planner is None:
             # numpy import and module loading are blocking: do it in the executor
@@ -190,7 +201,15 @@ class HeatPlannerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         lang = "nl" if str(self.hass.config.language or "").lower().startswith("nl") else "en"
         try:
             raw = await self._collect()
-            self.result = await self.hass.async_add_executor_job(self._planner.run, raw, self.options, lang, self.result)
+            previous = self.result if self.result is not None else await self._restore_previous()
+            try:
+                self.result = await self.hass.async_add_executor_job(self._planner.run, raw, self.options, lang, previous)
+            except Exception:  # noqa: BLE001
+                if not (previous or {}).get("_restored"):
+                    raise
+                # a restored plan must never make the run fail: plan again as without a previous plan
+                _LOGGER.warning("planning run with the restored running blocks failed, planning without them", exc_info=True)
+                self.result = await self.hass.async_add_executor_job(self._planner.run, raw, self.options, lang, None)
             self.error = None
             await self._log_plan()
         except Exception as err:  # noqa: BLE001 - keep the previous plan and report the error on the sensors

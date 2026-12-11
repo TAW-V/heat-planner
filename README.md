@@ -138,6 +138,19 @@ are correlated; fix the internal gains from your electricity data and fit the re
 - Running blocks: once a planned heating block has started, it stays fixed until its planned end (the planner may
   still extend it); only the time after that end is planned freely. It is reported from its original start and in
   `running_block`.
+- After a restart of Home Assistant there is no previous plan in memory. The planner then reads the last entry of
+  the plan log (today's file, else yesterday's; only the last line is decompressed) and uses its running heating and
+  hot-water blocks when that plan was created at most 30 minutes ago. Only the block lists are taken over: the state
+  estimate, the battery and everything else are computed fresh as on every run. A running heating block is only kept
+  when the heat pump heats right now: heating active entity > 0, else heat output > 0.1 kW (which also counts
+  hot-water heat), in the live state or in the newest 5-minute statistic of the last 20 minutes (right after a restart
+  the live state is often unknown or 0, and a defrost shows 0 for a moment). It is also kept while a hot-water charge
+  runs now inside that block (raised setpoint with the tank below it). A running hot-water charge of the logged plan is
+  only kept with a raised setpoint and the tank below it (as below). If a run with restored blocks fails, it is repeated
+  without them. This also applies after an options change (the entry reloads without a plan in memory).
+  Without a plan log, with an empty or damaged file, missing fields or an older plan nothing is restored (as before).
+  The plan attribute `restored_plan` shows what was done (`created`, `heating_signal`, `signal_source`, `hot_water`,
+  `heating_block` with `kept` / `dropped`; null on normal runs).
 - Post-check: the optimiser keeps temperatures on a grid (0.1 K room, 0.2 K mass-room) and interpolates between
   grid points, which can misjudge heat that is stored many hours before it is needed (for example a short block at
   an expensive moment instead of a cheaper one earlier in the night). After the optimiser, a local search moves
@@ -325,7 +338,8 @@ Attributes include `blocks`, `blocks_tail` (provisional, beyond the known prices
 `tr_min_until_next_block`, `heat_kwh`, `elec_kwh`, `cost`, `energy` (house, heat pump, hot water, solar, import,
 export, average prices), `cost_breakdown` (house, heat pump, solar, battery, wear, standby, total), `blocks_without_battery`, `battery_benefit` (expected saving of the plan with battery vs. the same plan without battery: cost difference incl. wear and standby, corrected for the change in stored energy and stored heat; `known_prices`, `horizon`, `per_day`),
 `net_metering`, `net_metering_fee`, `price_forecast` (entity, slots used, learned fixed part), `running_block`
-(start and end of a block that already started, else null), `today`, `horizon_end`, `created`,
+(start and end of a block that already started, else null), `restored_plan` (first run after a restart, see Running
+blocks), `today`, `horizon_end`, `created`,
 `runtime_s`, `error`.
 
 Per-slot loads on the plan grid (first slot = `t0`, 15 minutes, one value per quarter until the end of the known prices;

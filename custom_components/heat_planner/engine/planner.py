@@ -24,6 +24,8 @@ _LOGGER = logging.getLogger(__name__)
 STEP = I.STEP
 HIST_DAYS_STATE = 2       # days of 5-minute history for the state estimate
 DHW_RISE_EVIDENCE = 1.0   # K tank rise since the start of a planned charge that shows it runs (besides the setpoint)
+HEAT_ON_KW = 0.1          # kW heat output above which the heat pump counts as heating (when no heating_active_entity is set)
+HEAT_SIGNAL_MAX_AGE = 20 * 60   # s, newest 5-minute statistic used when the live heating signal is unknown (after a restart)
 ROOM_RANGE = (0.0, 40.0)         # degC, plausible room temperature samples
 OUTDOOR_RANGE = (-50.0, 60.0)    # degC, plausible outdoor temperature samples
 HEAT_SPIKE_FACTOR = 2.0          # heat output samples above this x the maximum heat output are invalid (e.g. 6553 kW)
@@ -192,12 +194,7 @@ def history(raw: dict, p: dict, t, tz: ZoneInfo, prof: dict | None = None, info:
     if hid:
         mask = s5.get(p.get(P.HEATING_ACTIVE_ENTITY)) if p.get(P.HEATING_ACTIVE_ENTITY) else None
         rows_all = s5.get(hid) or []
-        unit = I.state_unit(st, hid)
-        if unit:
-            f = I.unit_factor(unit, "power")
-        else:   # no unit: W when typical (median of the positive values) readings are above 50
-            pos = [v for v in (I.num(r.get("mean")) for r in rows_all) if v is not None and 0.1 < v < 6553]
-            f = 1 / 1000 if pos and float(np.median(pos)) > 50 else 1.0
+        f = _heat_factor(st, hid, rows_all)
         rows, dropped["heat"] = _plausible_rows(rows_all, 0.0, HEAT_SPIKE_FACTOR * p[P.HP_MAX_HEAT], lambda v: v * f)
         Qy = I.series_15min(rows, t, mask_rows=mask) * f
         if dropped["heat"]:
@@ -219,6 +216,15 @@ def history(raw: dict, p: dict, t, tz: ZoneInfo, prof: dict | None = None, info:
     ok = ~np.isnan(To)
     To = np.interp(np.arange(len(t)), np.flatnonzero(ok), To[ok]) if ok.any() else np.full(len(t), 8.0)
     return Tr, To, np.nan_to_num(Qy), PV, E
+
+
+def _heat_factor(st: dict, hid: str, rows) -> float:
+    """heat output -> kW: from the unit; without a unit W when typical (median of the positive values) readings are above 50"""
+    unit = I.state_unit(st, hid)
+    if unit:
+        return I.unit_factor(unit, "power")
+    pos = [v for v in (I.num(r.get("mean")) for r in rows or []) if v is not None and 0.1 < v < 6553]
+    return 1 / 1000 if pos and float(np.median(pos)) > 50 else 1.0
 
 
 def _state_problem(x0, room: float | None) -> str | None:
@@ -519,16 +525,23 @@ def dhw_running(raw: dict, p: dict, previous: dict | None, tank: float | None, s
     reading cannot end a real charge). While the hot-water execution is paused the executor does not hold the charge:
     it then only runs while the setpoint is raised and the tank is below it. Without a setpoint entity (or while it is
     unavailable) every started charge counts as running, as before.
-    After a restart (no previous plan) a raised setpoint with the tank below it is taken as a running charge."""
+    After a restart (no previous plan) a raised setpoint with the tank below it is taken as a running charge.
+    A previous plan restored from the plan log after a restart (previous["_restored"]) has no live history: its charge
+    that runs now is only kept when the heat pump shows it right now by the same check as after a restart (raised
+    setpoint, tank below it, no external legionella cycle); otherwise it is handled exactly as without a previous plan."""
     now = raw["now"]
     low = p[P.DHW_LOW]
     raised = sp is not None and sp > low + 0.5
+    restored = bool((previous or {}).get("_restored"))
+    charging_now = raised and tank is not None and tank < sp - 0.5 and not legionella_busy_now
     cand = None
     for b in ((previous or {}).get("_dhw_blocks") or []):
         if b[0] <= now < b[1]:
             cand = b
+    if restored and not charging_now:
+        cand = None
     if cand is None:
-        if previous is None and raised and tank is not None and tank < sp - 0.5 and not legionella_busy_now:
+        if (previous is None or restored) and charging_now:
             lc = I.num((raw["states"].get(p.get(P.DHW_SETPOINT_ENTITY)) or {}).get("lc"), now)
             if now - lc < p[P.DHW_MAX_CHARGE_HOURS] * 3600:
                 kind = ("legionella" if sp >= p[P.LEGIONELLA_SETPOINT] - 0.5 else
@@ -683,6 +696,41 @@ def dhw_to_heat_edges(p: dict, model: Model, x0, inp: dict, o: dict, dres: dict,
     return moved
 
 
+def heating_now(raw: dict, p: dict) -> tuple[bool | None, str | None]:
+    """(is the heat pump space heating right now, source) from the signal the history uses: heating_active_entity
+    (> 0 or on; e.g. the desired flow temperature), else heat_output_entity (> HEAT_ON_KW; unit as in the history).
+    Heating when the live state or the newest 5-minute statistic (max) of at most HEAT_SIGNAL_MAX_AGE ago says so: right
+    after a restart the live state is often unknown or a placeholder 0, and a defrost / compressor pause can show 0 for a
+    moment. (None, None) when neither is available."""
+    st = raw["states"]
+    eid, thr = p.get(P.HEATING_ACTIVE_ENTITY), 0.0
+    all_rows = ((raw.get("stats_5min") or {}).get(eid) or []) if eid else []
+    f = 1.0
+    if not eid:
+        eid = p.get(P.HEAT_OUTPUT_ENTITY)
+        if not eid:
+            return None, None
+        all_rows = (raw.get("stats_5min") or {}).get(eid) or []
+        thr, f = HEAT_ON_KW, _heat_factor(st, eid, all_rows)
+    live = I.state_on(st, eid)
+    if live is None:
+        v = I.state_num(st, eid)
+        live = None if v is None else v * f > thr
+    rows = [r for r in all_rows
+            if r["start"] / 1000 >= raw["now"] - HEAT_SIGNAL_MAX_AGE and I.num(r.get("max", r.get("mean"))) is not None]
+    stat = None
+    if rows:
+        r = max(rows, key=lambda x: x["start"])
+        stat = I.num(r.get("max", r.get("mean"))) * f > thr
+    if live:
+        return True, "state"
+    if stat:
+        return True, "statistics"
+    if live is not None or stat is not None:
+        return False, "state" if live is not None else "statistics"
+    return None, None
+
+
 def forced_slots(hb, t0: float, N: int, min_block_hours: float):
     """(bool array of slots in which heating must run, slots the running block already ran) for a running block hb = (start, end):
     forced from t0 until start + minimum block length only (never beyond its planned end)"""
@@ -698,7 +746,10 @@ def forced_slots(hb, t0: float, N: int, min_block_hours: float):
 
 
 def run(raw: dict, options: dict, lang: str = "en", previous: dict | None = None) -> dict:
-    """one planning run. raw: see inputs.py; options: integration options; previous: last result (running blocks)"""
+    """one planning run. raw: see inputs.py; options: integration options; previous: last result (running blocks).
+    Only previous["_heat_blocks"] and previous["_dhw_blocks"] are used. With previous["_restored"] (restored from the plan
+    log after a restart, see plan_log.read_recent) a running heating block is only kept when the heat pump heats now
+    (heating_now) or runs a confirmed hot-water charge inside that block, and a running charge only as in dhw_running."""
     p = P.normalise(options)
     tz = ZoneInfo(raw.get("tz") or "UTC")
     now = raw["now"]
@@ -789,6 +840,18 @@ def run(raw: dict, options: dict, lang: str = "en", previous: dict | None = None
     for a, b in ((previous or {}).get("_heat_blocks") or []):
         if a <= now < b and b > t0:
             hb = (float(a), float(b))
+    restored = None
+    if (previous or {}).get("_restored"):
+        heating, src = heating_now(raw, p)
+        dhw_now = mode == "plan" and dcheck.get("state") in ("confirmed", "paused_running", "restored")
+        restored = dict(created=previous.get("created"), heating_signal=heating, signal_source=src,
+                        hot_water=dcheck.get("state") if mode == "plan" else None, heating_block=None)
+        if hb:
+            keep = bool(heating) or dhw_now
+            restored["heating_block"] = [_iso(hb[0], tz), _iso(hb[1], tz), "kept" if keep else "dropped"]
+            if not keep:
+                hb = None
+        _LOGGER.info("previous plan restored from the plan log: %s", restored)
     force, r0 = forced_slots(hb, t0, N, p[P.MIN_BLOCK_HOURS])
     tt = time.time()
     o = plan(p, model, inp, x0, r0=r0, battery=bat, soc0=soc0, force=force)
@@ -815,7 +878,8 @@ def run(raw: dict, options: dict, lang: str = "en", previous: dict | None = None
         t0=_iso(t0, tz), tr=[round(float(v), 2) for v in o["Tr"][:nk + 1]], ts=[round(float(v), 2) for v in o["Ts"][:nk + 1]],
         tr_tail=[round(float(v), 2) for v in o["Tr"][nk + 1:]], ts_tail=[round(float(v), 2) for v in o["Ts"][nk + 1:]],
         price_forecast=inp.get("price_forecast"), post_check=o.get("post_check"),
-        running_block=[_iso(bl[0][0], tz), _iso(bl[0][1], tz)] if hb and bl and bl[0][0] <= now < bl[0][1] else None)
+        running_block=[_iso(bl[0][0], tz), _iso(bl[0][1], tz)] if hb and bl and bl[0][0] <= now < bl[0][1] else None,
+        restored_plan=restored)
     on = np.flatnonzero(np.asarray(o["u"]) > 0)
     if on.size:
         i = int(on[0])

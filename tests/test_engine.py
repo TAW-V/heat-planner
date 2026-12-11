@@ -1104,6 +1104,161 @@ def test_running_charge_restored_after_restart():
         assert r["hot_water"]["start_check"]["state"] is None, (sp, ago, tank)
 
 
+# ------------------------------------------------------------------ restart: running blocks from the plan log (0.3.12)
+HA_E = "sensor.heating_active"
+
+
+def _log_folder(tmp, lines, day=None, raw_tail=b""):
+    """plan log folder with one gzip member per line like plan_log.write (lines: dicts or raw strings)"""
+    import gzip
+    import json
+    import tempfile
+    folder = tempfile.mkdtemp(dir=tmp)
+    day = day or dt.date(2026, 11, 3)
+    path = os.path.join(folder, f"plans-{day.isoformat()}.jsonl.gz")
+    with open(path, "wb") as f:
+        for x in lines:
+            f.write(gzip.compress(((x if isinstance(x, str) else json.dumps(x)) + "\n").encode()))
+        f.write(raw_tail)
+    return folder
+
+
+def _logged(created: dt.datetime, heat=None, dhw=None, **extra):
+    return dict(created=created.isoformat(timespec="seconds"), _heat_blocks=heat if heat is not None else [[1.0, 2.0]],
+                _dhw_blocks=dhw if dhw is not None else [], state_estimate=[25.0, 30.0, 2.0], battery={"soc": [9.9]}, **extra)
+
+
+def test_plan_log_restore_reader(tmp_path=None):
+    import gzip
+    import tempfile
+    from heat_planner import plan_log as L
+    tz = ZoneInfo(TZ)
+    now = dt.datetime(2026, 11, 3, 14, 7, tzinfo=tz)
+    tmp = str(tmp_path or tempfile.mkdtemp())
+    assert L.read_recent(os.path.join(tmp, "missing"), now) is None                 # no plan directory
+    assert L.read_recent(_log_folder(tmp, []), now) is None                          # empty file
+    empty = _log_folder(tmp, [])
+    os.remove(os.path.join(empty, "plans-2026-11-03.jsonl.gz"))
+    assert L.read_recent(empty, now) is None                                         # directory without files
+    recent = now - dt.timedelta(minutes=7)
+    good = _logged(recent, heat=[[10.0, 20.0]], dhw=[[30.0, 40.0, "normal", True, None]])
+    r = L.read_recent(_log_folder(tmp, [_logged(now - dt.timedelta(minutes=22)), good]), now)
+    assert r == {"_heat_blocks": [[10.0, 20.0]], "_dhw_blocks": [[30.0, 40.0, "normal", True, None]],
+                 "created": good["created"], "_restored": True}                     # the last line, block lists only
+    assert L.read_recent(_log_folder(tmp, [good, "{not json"]), now) is None         # corrupt last line
+    assert L.read_recent(_log_folder(tmp, [good], raw_tail=b"\x00garbage"), now) is None
+    trunc = gzip.compress(b'{"created": "x"}\n')[:-6]                               # interrupted last write
+    assert L.read_recent(_log_folder(tmp, [good], raw_tail=trunc), now) is None
+    folder = _log_folder(tmp, [good])                                                # not gzip at all
+    with open(os.path.join(folder, "plans-2026-11-03.jsonl.gz"), "wb") as f:
+        f.write(b"plain text\n")
+    assert L.read_recent(folder, now) is None
+    for bad in ({k: v for k, v in good.items() if k != "_heat_blocks"}, {k: v for k, v in good.items() if k != "created"},
+                dict(good, created="yesterday"), dict(good, created=recent.replace(tzinfo=None).isoformat()),
+                dict(good, _heat_blocks=[["a", 2]]), dict(good, _dhw_blocks=None), [1, 2],
+                dict(good, _heat_blocks=[[float("-inf"), 20.0]]), dict(good, _dhw_blocks=[[float("nan"), 40.0]])):
+        assert L.read_recent(_log_folder(tmp, [good, bad]), now) is None, bad
+    # optional hot-water fields with wrong types are normalised (never break dhw_running)
+    r = L.read_recent(_log_folder(tmp, [dict(good, _dhw_blocks=[[30, 40, 5, "yes", "soon"], [50, 60]])]), now)
+    assert r["_dhw_blocks"] == [[30.0, 40.0, None, False, None], [50.0, 60.0, None, False, None]]
+    # a gzip header inside the compressed data of the last line is skipped (the trailer CRC decides)
+    noisy = dict(good, pad="\x1f\x8b\x08" * 50 + "".join(chr(33 + (i * 7919) % 90) for i in range(3000)))
+    assert L.read_recent(_log_folder(tmp, [good, noisy]), now)["created"] == good["created"]
+    assert L.read_recent(_log_folder(tmp, [_logged(now - dt.timedelta(minutes=31))]), now) is None   # too old
+    assert L.read_recent(_log_folder(tmp, [_logged(now - dt.timedelta(minutes=31))]), now, 45) is not None
+    assert L.read_recent(_log_folder(tmp, [_logged(now + dt.timedelta(minutes=10))]), now) is None   # from the future
+    # shortly after midnight: yesterday's file
+    mid = dt.datetime(2026, 11, 4, 0, 5, tzinfo=tz)
+    y = _log_folder(tmp, [_logged(mid - dt.timedelta(minutes=12))], day=dt.date(2026, 11, 3))
+    assert L.read_recent(y, mid)["created"] == (mid - dt.timedelta(minutes=12)).isoformat(timespec="seconds")
+    # written by plan_log.write itself (numpy values, many lines)
+    folder = os.path.join(tmp, "real")
+    for i in range(40):
+        L.write(folder, now, dict(_logged(now - dt.timedelta(minutes=40 - i), heat=[[np.float64(i), np.int64(i + 5)]]),
+                                  tr=list(np.linspace(19, 21, 400))), 14)
+    r = L.read_recent(folder, now)
+    assert r["_heat_blocks"] == [[39.0, 44.0]] and set(r) == {"_heat_blocks", "_dhw_blocks", "created", "_restored"}
+
+
+def _restart_case(heating_state, stats_max=None):
+    """synthetic run 30 min into a heating block planned for 2 more hours, previous plan restored from the log"""
+    raw = synthetic_raw()
+    now = raw["now"]
+    t0 = now // 900 * 900
+    raw["states"][HA_E] = dict(s=str(heating_state), a={}, lc=now - 1800)
+    if stats_max is not None:
+        raw["stats_5min"][HA_E] = [dict(start=(t0 - 900 + k * 300) * 1000.0, mean=stats_max, max=stats_max) for k in range(3)]
+    start, end = t0 - 2 * 900, t0 + 8 * 900
+    prev = {"_heat_blocks": [[start, end]], "_dhw_blocks": [], "created": "x", "_restored": True}
+    return planner.run(raw, dict(OPTIONS, **{P.HEATING_ACTIVE_ENTITY: HA_E}), previous=prev), start, end
+
+
+def test_restored_running_block_needs_heating_now():
+    r, start, end = _restart_case(35.0)                                # heat pump heats: block kept
+    first = r["blocks"][0]
+    assert dt.datetime.fromisoformat(first[0]).timestamp() == start and r["running_block"] is not None
+    assert r["restored_plan"]["heating_block"][2] == "kept" and r["restored_plan"]["signal_source"] == "state"
+    off, _, _ = _restart_case(0.0)                                     # heat pump not heating: as without a previous plan
+    free = planner.run(synthetic_raw(), dict(OPTIONS, **{P.HEATING_ACTIVE_ENTITY: HA_E}))
+    assert off["running_block"] is None and off["restored_plan"]["heating_block"][2] == "dropped"
+    assert off["schedule"] == free["schedule"] and free["restored_plan"] is None
+    # live state still unknown right after the restart: newest 5-minute statistic
+    r, _, _ = _restart_case("unknown", stats_max=35.0)
+    assert r["running_block"] is not None and r["restored_plan"]["signal_source"] == "statistics"
+    r, _, _ = _restart_case("unavailable", stats_max=0.0)
+    assert r["running_block"] is None
+    r, _, _ = _restart_case("unknown")                                 # no signal at all: not kept
+    assert r["running_block"] is None and r["restored_plan"]["heating_signal"] is None
+    r, _, _ = _restart_case(0.0, stats_max=35.0)                       # placeholder 0 / defrost: heated minutes ago
+    assert r["running_block"] is not None and r["restored_plan"]["signal_source"] == "statistics"
+    # without a heating_active entity: the heat output (> 0.1 kW)
+    raw = synthetic_raw()
+    t0 = raw["now"] // 900 * 900
+    hp = "sensor.heat_pump_heat_power"
+    raw["stats_5min"][hp] = [dict(r, mean=0.0, max=0.0) if r["start"] / 1000 >= t0 - 1800 else r for r in raw["stats_5min"][hp]]
+    prev = {"_heat_blocks": [[t0 - 1800, t0 + 7200]], "_dhw_blocks": [], "created": "x", "_restored": True}
+    assert planner.run(raw, dict(OPTIONS), previous=prev)["running_block"] is None           # state 0 kW
+    raw["states"][hp]["s"] = "6.2"
+    assert planner.run(raw, dict(OPTIONS), previous=prev)["running_block"] is not None
+    # a sensor in W without a unit: standby watts are not heating (unit guessed like the history)
+    w = synthetic_raw()
+    w["stats_5min"][hp] = [dict(r, mean=r["mean"] * 500, max=r["max"] * 500) for r in w["stats_5min"][hp]]   # 4000 W runs
+    w["states"][hp] = dict(s="20", a={}, lc=w["now"] - 600)
+    for r in w["stats_5min"][hp]:
+        if r["start"] / 1000 >= t0 - 1800:
+            r["mean"] = r["max"] = 0.0
+    assert planner.heating_now(w, P.normalise(dict(OPTIONS))) == (False, "state")
+    w["states"][hp]["s"] = "6500"
+    assert planner.heating_now(w, P.normalise(dict(OPTIONS))) == (True, "state")
+    # a plan kept in memory (no _restored) is trusted as before
+    raw["states"]["sensor.heat_pump_heat_power"]["s"] = "0"
+    assert planner.run(raw, dict(OPTIONS), previous={"_heat_blocks": [[t0 - 1800, t0 + 7200]]})["running_block"] is not None
+
+
+def test_restored_running_charge_needs_raised_setpoint():
+    """a restored hot-water charge runs on only with a raised setpoint and the tank below it; a hot-water charge inside
+    the restored heating block keeps the block although space heating is off"""
+    t0 = synthetic_raw()["now"] // 900 * 900
+    def run(sp, tank, heat=None):
+        raw, now = _dhw_raw(sp=sp, tank=tank, sp_lc_ago=1200)
+        raw["states"][HA_E] = dict(s="0", a={}, lc=now - 600)
+        prev = {"_heat_blocks": heat or [], "_dhw_blocks": [[now - 1200, t0 + 1800, "normal", False, None]], "created": "x",
+                "_restored": True}
+        return planner.run(raw, _check_opts(**{P.HEATING_ACTIVE_ENTITY: HA_E}), lang="en", previous=prev), now
+    r, now = run(50.0, 44.0)
+    rb = [b for b in r["hot_water"]["blocks"] if b.get("running")]
+    assert r["hot_water"]["start_check"]["state"] == "confirmed" and rb
+    assert dt.datetime.fromisoformat(rb[0]["start"]).timestamp() == now - 1200      # the logged charge, from its start
+    for sp, tank in ((39.0, 40.0), (50.0, 50.0)):                                    # setpoint low / tank already there
+        r, _ = run(sp, tank)
+        assert r["hot_water"]["start_check"]["state"] is None
+        assert not any(b.get("running") for b in r["hot_water"]["blocks"]), (sp, tank)
+    r, now = run(50.0, 44.0, heat=[[now - 1200 - 900, t0 + 3 * 3600]])
+    assert r["running_block"] is not None and r["restored_plan"]["heating_block"][2] == "kept"
+    r, now = run(39.0, 40.0, heat=[[now - 1200 - 900, t0 + 3 * 3600]])
+    assert r["running_block"] is None
+
+
 if __name__ == "__main__":
     for name, fn in list(globals().items()):
         if name.startswith("test_"):
